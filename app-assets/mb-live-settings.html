@@ -1,0 +1,14 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>SoftRF MB live settings</title>
+<style>body{font:16px system-ui;max-width:760px;margin:auto;padding:16px}button,select{font-size:16px;padding:8px;margin:4px}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #ddd;padding:8px}.row label{min-width:180px;font-weight:600}#status{white-space:pre-wrap;font-family:monospace}</style>
+<h1>SoftRF-MB live settings</h1><p>BLE-connected App Inventor WebViewer bridge required. Polling shows values only when the device responds.</p>
+<button onclick="query()">Poll settings</button><button onclick="save()">Save pending changes / reboot</button><p id="status">Ready</p><div id="rows"></div>
+<script>
+const defs={altprotocol:{0:'None',1:'OGNTP',2:'PAW',5:'FANET',6:'Legacy',7:'Latest',8:'ADS-L'},region:{0:'Auto',1:'EU868.2',2:'US915',3:'AU921',4:'NZ869.2',5:'RU868.8',6:'CN470',7:'UK',8:'IN866',9:'IL916.2',10:'KR920.9'},aircraft:{0:'Unknown',1:'Glider',2:'Towplane',3:'Helicopter',4:'Parachute',5:'Dropplane',6:'Hangglider',7:'Paraglider',8:'Powered',15:'Static',16:'Winch'},alarm:{0:'None',1:'Distance',2:'Vector',3:'Latest',4:'PG Hill',5:'No PG'},volume:{0:'Off',1:'Low',2:'Full',3:'External'},nmea_out:{0:'Off',1:'Serial',2:'UDP',3:'TCP',4:'USB',5:'Bluetooth',6:'Secondary serial'},units:{0:'Metric',1:'Imperial',2:'Mixed'},pointer:{1:'Track up',2:'North up'},viewmode:{0:'Status',1:'Radar',2:'Text'},antighost:{0:'Off',1:'Auto',2:'2 min',3:'5 min'},idpref:{0:'Registration',1:'Tail',2:'Model',3:'Type'}};
+const values={};function checksum(s){let x=0;for(let c of s)x^=c.charCodeAt(0);return x.toString(16).toUpperCase().padStart(2,'0')}
+function sentence(s){return '$'+s+'*'+checksum(s)}function tx(s){if(window.AppInventor?.setWebViewString){AppInventor.setWebViewString(s);status.textContent='TX '+s}else status.textContent='Missing AppInventor BLE bridge'}
+function query(){tx(sentence('PSRFS,?'))}function save(){tx(sentence('PSRFC,SAV'))}
+function set(k,v){tx(sentence('PSRFS,0,'+k+','+v))}
+function draw(){rows.innerHTML='';Object.entries(defs).forEach(([k,opts])=>{let d=document.createElement('div');d.className='row';let l=document.createElement('label');l.textContent=k+' — '+(values[k]??'not read');d.append(l);let s=document.createElement('select');Object.entries(opts).forEach(([v,t])=>{let o=document.createElement('option');o.value=v;o.textContent=v+' '+t;s.append(o)});if(values[k]!=null)s.value=values[k];s.onchange=()=>set(k,s.value);d.append(s);rows.append(d)})}
+function receive(s){s=String(s||'').trim();if(!s.startsWith('$PSRFS'))return;let p=s.slice(1).split('*')[0].split(','),k,v;if(p[1]==='0'){k=p[2];v=p.slice(3).join(',')}else{k=p[1];v=p.slice(2).join(',')}if(k&&v!==undefined){values[k]=v;status.textContent='RX '+s;draw()}}
+let prev='';setInterval(()=>{try{let s=AppInventor?.getWebViewString?.();if(s&&s!==prev){prev=s;receive(s)}}catch(e){}},250);draw();
+</script>
