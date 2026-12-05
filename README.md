@@ -1,27 +1,42 @@
 # SoftRF MB Configurator
 
-Forked from [egzumer/softrf_configurator](https://github.com/egzumer/softrf_configurator), the upstream Android/App Inventor configurator. This project also builds on the SoftRF firmware ecosystem.
+An MB-firmware-focused companion configurator for **SoftRF**, based on the Android/App Inventor project by [egzumer](https://github.com/egzumer/softrf_configurator).
 
-This repository contains the Moshe Braner (MB) settings UI work for the SoftRF Configurator.
+This fork adds configuration-page work for **Moshe Braner’s SoftRF-MB firmware**. It is intended for devices running Moshe’s MB firmware—not as a generic replacement for the upstream SoftRF configurator.
 
-## Source and protocol
+## Compatibility
 
-The settings pages generate MB NMEA configuration sentences:
-- `$PSRFS,0,<setting>,<value>*CS` for individual settings
-- `$PSRFC,SAV*3C` to persist the staged settings and reboot
+- **Firmware:** [Moshe Braner’s SoftRF repository](https://github.com/moshe-braner/SoftRF), including the MB-specific settings and command interface documented there.
+- **Configuration protocol:** MB NMEA-style `$PSRFS` setting commands and the documented save command.
+- **Firmware-dependent options:** available settings, names, valid values, and behavior depend on the MB firmware revision and the hardware target. Consult the MB documentation shipped with the firmware you run.
+- This project is **not the firmware itself** and does not build, flash, or update SoftRF-MB.
 
-Each checksum is calculated as the NMEA XOR checksum. The page output is designed to be sent by the existing app BLE UART path.
+## MB settings pages
 
-## Radio settings
+- [Radio settings](app-assets/mb-radio-settings.html) — RF protocol/alternate protocol, region, aircraft identity/type, alarms, NMEA output, relay and logging options.
+- [Display and UI settings](app-assets/mb-display-settings.html) — units, rotation/orientation, view mode, zoom, aircraft database and ID preference, anti-ghosting and traffic display options.
 
-See `app-assets/mb-radio-settings.html` for primary and alternate RF protocols, `flr_adsl`, region, aircraft identity, alarms, NMEA outputs, relay and logging.
+The pages prepare MB settings commands using NMEA XOR checksums. The individual-setting form is:
 
-## Display/UI settings
+`$PSRFS,0,<setting>,<value>*CS`
 
-See `app-assets/mb-display-settings.html` for units, screen rotation, view mode, radar orientation, zoom, aircraft database, ID preference, anti-ghosting and traffic filter.
+The documented save-and-reboot command is:
 
-## Important compatibility note
+`$PSRFC,SAV*3C`
 
-Settings availability depends on the MB firmware build and hardware. This UI writes settings; it does not yet read the current values back from the device. Confirm the settings after reboot using the MB Configurator or the device's settings interface.
+Use the command syntax and save behavior specified in Moshe Braner’s documentation for your firmware version.
 
-Specification: [SoftRF MB user guide](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_user_guide.txt) and [under-the-hood settings documentation](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_under_the_hood.txt).
+## Current implementation status
+
+The MB HTML pages are configuration-command/UI prototypes. **They do not currently provide verified live BLE polling, automatic read-back, or end-to-end write confirmation from a physical device.** Do not assume values shown in the pages are the device’s current settings; verify changes on the device.
+
+## Documentation
+
+- [Moshe Braner SoftRF-MB source repository](https://github.com/moshe-braner/SoftRF)
+- [MB user guide](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_user_guide.txt)
+- [MB under-the-hood/settings documentation](https://github.com/moshe-braner/SoftRF/blob/master/software/firmware/documentation/SoftRF_MB_under_the_hood.txt)
+- [Original Android/App Inventor configurator](https://github.com/egzumer/softrf_configurator)
+
+## Disclaimer
+
+This is an independent fork/extension. It is not an official Moshe Braner release and should not be presented as endorsed by him. Check the relevant firmware documentation before sending commands or changing radio parameters.
