@@ -14,6 +14,7 @@ This fork adds configuration-page work for **Moshe Braner’s SoftRF-MB firmware
 ## MB settings pages
 
 - [Radio settings](app-assets/mb-radio-settings.html) — RF protocol/alternate protocol, region, aircraft identity/type, alarms, NMEA output, relay and logging options.
+- [Live settings UI](app-assets/mb-live-settings.html) — MB `$PSRFS` poll/readback UI and setting controls (requires the App Inventor BLE bridge).
 - [Display and UI settings](app-assets/mb-display-settings.html) — units, rotation/orientation, view mode, zoom, aircraft database and ID preference, anti-ghosting and traffic display options.
 
 The pages prepare MB settings commands using NMEA XOR checksums. The individual-setting form is:
