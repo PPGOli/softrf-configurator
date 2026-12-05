@@ -1,6 +1,6 @@
 # SoftRF MB Configurator
 
-Forked from [lyusupov/SoftRF](https://github.com/lyusupov/SoftRF), the upstream SoftRF project.
+Forked from [egzumer/softrf_configurator](https://github.com/egzumer/softrf_configurator), the upstream Android/App Inventor configurator. This project also builds on the SoftRF firmware ecosystem.
 
 This repository contains the Moshe Braner (MB) settings UI work for the SoftRF Configurator.
 
