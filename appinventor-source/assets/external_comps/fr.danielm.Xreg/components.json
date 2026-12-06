@@ -1,0 +1,67 @@
+[{
+ "categoryString": "EXTENSION",
+ "dateBuilt": "2023-05-27T18:55:21+0000",
+ "nonVisible": "true",
+ "iconName": "",
+ "methods": [
+  {
+   "deprecated": "false",
+   "name": "Regexp",
+   "description": "Searching text based on regular expression",
+   "params": [
+    {
+     "name": "text",
+     "type": "text"
+    },
+    {
+     "name": "pattern",
+     "type": "text"
+    },
+    {
+     "name": "mode",
+     "type": "number"
+    },
+    {
+     "name": "start",
+     "type": "number"
+    }
+   ],
+   "returnType": "list"
+  },
+  {
+   "deprecated": "false",
+   "name": "RegexpReplace",
+   "description": "Replacement in text based on regular expression",
+   "params": [
+    {
+     "name": "text",
+     "type": "text"
+    },
+    {
+     "name": "pattern",
+     "type": "text"
+    },
+    {
+     "name": "replacement",
+     "type": "text"
+    },
+    {
+     "name": "count",
+     "type": "number"
+    }
+   ],
+   "returnType": "text"
+  }
+ ],
+ "blockProperties": [],
+ "helpUrl": "",
+ "type": "fr.danielm.Xreg.Xreg",
+ "androidMinSdk": 7,
+ "version": "1",
+ "external": "true",
+ "showOnPalette": "true",
+ "name": "Xreg",
+ "helpString": "Support for regular expressions",
+ "properties": [],
+ "events": []
+}]
