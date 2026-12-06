@@ -4,6 +4,8 @@ An MB-firmware-focused companion configurator for **SoftRF**, based on the Andro
 
 This fork adds configuration-page work for **Moshe Braner’s SoftRF-MB firmware**. It is intended for devices running Moshe’s MB firmware—not as a generic replacement for the upstream SoftRF configurator.
 
+[Download the latest APK (version 1.6)](SoftRF_configurator_1.6.apk)
+
 ## Compatibility
 
 - **Firmware:** [Moshe Braner’s SoftRF repository](https://github.com/moshe-braner/SoftRF), including the MB-specific settings and command interface documented there.
