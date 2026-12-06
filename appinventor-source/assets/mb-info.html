@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftRF-MB Info</title>
+<style>
+body{font:14px Arial,sans-serif;background:#f4f6f8;color:#18212b;padding:12px;max-width:720px;margin:auto}
+select{box-sizing:border-box;width:100%;padding:8px;margin:8px 0;border:1px solid #b9c5cf;border-radius:5px}
+a{display:block;margin:12px 0;color:#07527d}
+p{font-size:12px;line-height:1.5;color:#596875}
+</style>
+</head>
+<body>
+<h1>Info</h1>
+<label for="profile">Device profile for output options</label>
+<select id="profile">
+<option value="">Automatic (use device information)</option>
+<option value="m1">Handheld Edition (Thinknode M1)</option>
+<option value="general">Other SoftRF devices</option>
+</select>
+<p>Automatic detection uses the connected device's model and software revision. For unverified devices, choose a profile here before opening I/O.</p>
+<p>Opening another page disconnects Bluetooth and discards unsent changes.</p>
+<a id="device-link" href="mb-radio-settings.html">Device settings</a>
+<a id="io-link" href="mb-io-settings.html">I/O settings</a>
+<script>
+const profile=document.getElementById('profile');
+profile.addEventListener('change',()=>{
+  const suffix=profile.value?`?profile=${encodeURIComponent(profile.value)}`:'';
+  document.getElementById('device-link').href=`mb-radio-settings.html${suffix}`;
+  document.getElementById('io-link').href=`mb-io-settings.html${suffix}`;
+});
+</script>
+</body>
+</html>

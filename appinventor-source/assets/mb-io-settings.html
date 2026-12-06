@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftRF-MB I/O settings</title>
+<style>
+body{font:14px Arial,sans-serif;background:#f4f6f8;color:#18212b;padding:12px;max-width:720px;margin:auto}
+.group{background:#fff;border:1px solid #d5dde4;border-radius:8px;padding:12px;margin:0 0 10px}
+.setting{display:grid;grid-template-columns:1fr 48%;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #edf0f2}
+.setting[hidden]{display:none}
+.setting-help{grid-column:1 / -1;color:#07527d}
+.setting-help summary{cursor:pointer;width:max-content}
+.setting-help p{margin:6px 0 0;color:#18212b}
+label{font-weight:600}
+select,input{box-sizing:border-box;min-width:0;width:100%;padding:8px;border:1px solid #b9c5cf;border-radius:5px}
+button{font-size:16px;padding:8px;margin:4px}
+h2{font-size:14px;color:#07527d}
+p{font-size:12px;line-height:1.5;color:#596875}
+#read-status:empty{display:none}
+#status{white-space:pre-wrap}
+</style>
+</head>
+<body data-settings-page="io">
+<h3>SoftRF-MB settings</h3>
+<b>MB app settings</b>
+<small id="usage-help">Choose only settings to change, then tap Send To Device in the app.</small>
+<hr>
+<h1 id="settings-title">I/O: Primary NMEA</h1>
+<nav id="io-output-pages" aria-label="I/O outputs">
+<button id="primary-page-button" type="button" aria-pressed="true" onclick="showSettingsPage('primary')">Primary NMEA</button>
+<button id="secondary-page-button" type="button" aria-pressed="false" onclick="showSettingsPage('secondary')">Secondary NMEA</button>
+</nav>
+<table hidden><tbody><tr><td></td></tr></tbody></table>
+<p>Untouched fields are left unchanged. Sending selected settings saves them and reboots the device. Some options depend on firmware version and hardware.</p>
+<p>Read the current settings before changing message types. Choose either PFLAA or FNNGB for traffic. In this firmware, enabling either external option also enables forwarding from other ports.</p>
+<p id="device-info-status" aria-live="polite">Device information not yet available. Select a profile on Info if it cannot be detected.</p>
+<button id="device-info-retry" type="button" onclick="requestDeviceInfo()">Retry device detection</button>
+<p id="m1-output-help" hidden>M1 firmware supports USB and Bluetooth outputs. Dump1090 and AHRS are not included in this firmware build. The device may re-enable an NMEA output after reboot when it is set to Off.</p>
+<p>Primary and secondary changes are sent together. Switching to another app page discards unsent changes.</p>
+<div id="pc-ble-controls" hidden>
+<button type="button" onclick="connectBluetooth()">Connect to SoftRF</button>
+<button type="button" onclick="disconnectBluetooth()">Disconnect</button>
+<button type="button" onclick="pollSettings()">Read current settings</button>
+<button id="send-settings-button" type="button" onclick="sendSettings()" disabled>Send changed settings</button>
+<span id="ble-status" aria-live="polite">Not connected.</span>
+<p>Disconnect Web Bluetooth Terminal before connecting here.</p>
+<p id="send-status" aria-live="polite"></p>
+</div>
+<p id="read-status" aria-live="polite">Current values have not been read from the device.</p>
+<p id="storage-status" aria-live="polite">Storage source has not been reported.</p>
+<div id="form"></div>
+<p id="status" aria-live="polite">No changes selected.</p>
+<h3>Generated commands</h3>
+<hr><hr>
+<h4><span id="output"></span></h4>
+<table hidden><tbody><tr><td></td></tr></tbody></table>
+<script src="mb-settings.js"></script>
+</body>
+</html>
