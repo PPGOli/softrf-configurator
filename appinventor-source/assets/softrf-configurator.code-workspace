@@ -1,0 +1,11 @@
+{
+	"folders": [
+		{
+			"path": "../.."
+		},
+		{
+			"path": "../../../SoftRF-MB/software/firmware/source/SoftRF"
+		}
+	],
+	"settings": {}
+}
