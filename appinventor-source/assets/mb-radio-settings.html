@@ -1,0 +1,489 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftRF-MB radio settings</title>
+<style>
+body{font:14px Arial,sans-serif;background:#f4f6f8;color:#18212b;padding:12px;max-width:720px;margin:auto}
+.group{background:#fff;border:1px solid #d5dde4;border-radius:8px;padding:12px;margin:0 0 10px}
+.setting{display:grid;grid-template-columns:1fr 48%;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #edf0f2}
+label{font-weight:600}
+select,input{box-sizing:border-box;min-width:0;width:100%;padding:8px;border:1px solid #b9c5cf;border-radius:5px}
+button{font-size:16px;padding:8px;margin:4px}
+h2{font-size:14px;color:#07527d}
+p{font-size:12px;line-height:1.5;color:#596875}
+#read-status:empty{display:none}
+#status{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h3>SoftRF-MB settings</h3>
+<b>MB app settings</b>
+<small id="usage-help">Choose only settings to change, then tap Send To Device in the app.</small>
+<hr>
+<h1>Radio and device settings</h1>
+<table hidden><tbody><tr><td></td></tr></tbody></table>
+<p>Blank fields are left unchanged. Sending selected settings saves them and reboots the device. Some options depend on firmware version and hardware. Do not select radio settings unless they match your region and device.</p>
+<div id="pc-ble-controls" hidden>
+<button type="button" onclick="connectBluetooth()">Connect to SoftRF</button>
+<button type="button" onclick="disconnectBluetooth()">Disconnect</button>
+<button type="button" onclick="pollSettings()">Read current settings</button>
+<button id="send-settings-button" type="button" onclick="sendSettings()" disabled>Send changed settings</button>
+<span id="ble-status" aria-live="polite">Not connected.</span>
+<p>Disconnect Web Bluetooth Terminal before connecting here.</p>
+<p id="send-status" aria-live="polite"></p>
+</div>
+<p id="read-status" aria-live="polite">Current values have not been read from the device.</p>
+<p id="storage-status" aria-live="polite">Storage source has not been reported.</p>
+<div id="form"></div>
+<p id="status" aria-live="polite">No changes selected.</p>
+<h3>Generated commands</h3>
+<hr><hr>
+<h4><span id="output"></span></h4>
+<table hidden><tbody><tr><td></td></tr></tbody></table>
+<script>
+const groups=[
+  ['Protocols and RF',[
+    ['protocol','Primary protocol',[[1,'OGNTP'],[2,'PilotAware'],[5,'FANET'],[6,'Legacy'],[7,'Latest'],[8,'ADS-L']]],
+    ['altprotocol','Alternate protocol',[[0,'None'],[1,'OGNTP'],[2,'PilotAware'],[5,'FANET'],[6,'Legacy'],[7,'Latest'],[8,'ADS-L']]],
+    ['flr_adsl','FLARM / ADS-L assist',[[0,'Off'],[1,'On']]],
+    ['band','Region',[[0,'Auto'],[1,'EU 868.2 MHz'],[2,'US/CA 915 MHz'],[3,'AU 921 MHz'],[4,'NZ 869.2 MHz'],[5,'RU 868.8 MHz'],[6,'CN 470 MHz'],[7,'UK'],[8,'IN 866 MHz'],[9,'IL 916.2 MHz'],[10,'KR 920.9 MHz']]],
+    ['acft_type','Aircraft type',[[0,'Unknown'],[1,'Glider'],[2,'Towplane'],[3,'Helicopter'],[4,'Parachute'],[5,'Dropplane'],[6,'Hangglider'],[7,'Paraglider'],[8,'Powered'],[15,'Static'],[16,'Winch']]],
+    ['alarm','Collision alarm method',[[0,'None'],[1,'Distance'],[2,'Vector'],[3,'Latest'],[4,'PG Hill'],[5,'No PG']]],
+    ['volume','Buzzer volume',[[0,'Off'],[1,'Low'],[2,'Full'],[3,'External']]]
+  ]],
+  ['Identity and traffic',[
+    ['id_method','ID method',[[0,'Random'],[1,'ICAO'],[2,'Device'],[3,'Anonymous'],[5,'FANET-style'],[7,'Override']]],
+    ['ignore_id','Ignore aircraft ID (six hex digits)','hex6'],
+    ['follow_id','Follow aircraft ID (six hex digits)','hex6'],
+    ['relay','Relay',[[0,'Off'],[1,'Landed-out'],[2,'All'],[3,'Relay-only']]],
+    ['stealth','Stealth',[[0,'Off'],[1,'On']]],
+    ['no_track','No track',[[0,'Off'],[1,'On']]]
+  ]],
+  ['NMEA and logging',[
+    ['nmea_out','Primary NMEA output',[[0,'Off'],[1,'Serial'],[2,'UDP'],[3,'TCP'],[4,'USB'],[5,'Bluetooth'],[6,'Secondary serial']]],
+    ['nmea_out2','Secondary NMEA output',[[0,'Off'],[1,'Serial'],[2,'UDP'],[3,'TCP'],[4,'USB'],[5,'Bluetooth'],[6,'Secondary serial']]],
+    ['baud_rate','Main baud rate',[[0,'Default 38400'],[1,'4800'],[2,'9600'],[3,'19200'],[4,'38400'],[5,'57600'],[6,'115200']]],
+    ['logflight','Flight logging',[[0,'Off'],[1,'Always'],[2,'Airborne'],[3,'Airborne + nearby traffic'],[4,'All traffic']]],
+    ['loginterval','Log interval (1–255 seconds)','loginterval'],
+    ['alarmlog','Alarm log',[[0,'Off'],[1,'On']]],
+    ['power_save','Power save',[[0,'Off'],[1,'On']]],
+    ['power_ext','Power-source auto shutdown',[[0,'Off'],[1,'On']]]
+  ]]
+];
+
+const form=document.getElementById('form');
+for(const [title,fields] of groups){
+  const box=document.createElement('section');
+  box.className='group';
+  const heading=document.createElement('h2');
+  heading.textContent=title;
+  box.append(heading);
+  for(const [key,label,options] of fields){
+    const row=document.createElement('div');
+    row.className='setting';
+    const name=document.createElement('label');
+    name.textContent=label;
+    let control;
+    if(Array.isArray(options)){
+      control=document.createElement('select');
+      const keep=document.createElement('option');
+      keep.value='';
+      keep.textContent='Keep current';
+      control.append(keep);
+      for(const [value,text] of options){
+        const option=document.createElement('option');
+        option.value=value;
+        option.textContent=text;
+        control.append(option);
+      }
+    }else{
+      control=document.createElement('input');
+      control.type=options==='loginterval'?'number':'text';
+      control.maxLength=options==='hex6'?6:3;
+      if(options==='loginterval'){
+        control.min=1;
+        control.max=255;
+        control.step=1;
+        control.placeholder='Keep current';
+      }else{
+        control.autocomplete='off';
+        control.placeholder='Keep current';
+      }
+    }
+    control.dataset.setting=key;
+    control.dataset.validation=typeof options==='string'?options:'';
+    control.dataset.current='';
+    control.dataset.dirty='false';
+    row.append(name,control);
+    box.append(row);
+  }
+  form.append(box);
+}
+
+function checksum(body){
+  let value=0;
+  for(const character of body)value^=character.charCodeAt(0);
+  return value.toString(16).toUpperCase().padStart(2,'0');
+}
+
+function sentence(body){
+  return `$${body}*${checksum(body)}`;
+}
+
+let receiveBuffer='';
+let readCount=0;
+let readTimeout;
+let readDeadline;
+let reading=false;
+let bridgeLength=0;
+let waitingForApp=false;
+let appReadyTimeout;
+let storageSource='';
+let bleDevice=null;
+let bleCharacteristic=null;
+let isSending=false;
+let sendCompleted=false;
+
+function initializeConnectionControls(){
+  const bridge=window.AppInventor;
+  if(bridge&&typeof bridge.setWebViewString==='function'){
+    waitingForApp=true;
+    document.getElementById('read-status').textContent='';
+    document.getElementById('storage-status').hidden=true;
+    appReadyTimeout=setTimeout(()=>{
+      if(!waitingForApp)return;
+      waitingForApp=false;
+      document.getElementById('read-status').textContent='Automatic read could not start. Tap Read current settings to retry.';
+    },5000);
+    bridge.setWebViewString('bridge:ready');
+    return;
+  }
+  document.getElementById('pc-ble-controls').hidden=false;
+  document.getElementById('usage-help').textContent='On PC, connect to read settings and send changes.';
+  if(!navigator.bluetooth){
+    document.getElementById('ble-status').textContent='Web Bluetooth is unavailable in this browser.';
+    document.querySelector('#pc-ble-controls button').disabled=true;
+  }
+}
+
+async function connectBluetooth(){
+  const status=document.getElementById('ble-status');
+  if(!navigator.bluetooth){
+    status.textContent='Web Bluetooth is unavailable in this browser.';
+    return;
+  }
+  status.textContent='Choose your SoftRF device…';
+  try{
+    const device=await navigator.bluetooth.requestDevice({filters:[{services:[0xffe0]}]});
+    const server=await device.gatt.connect();
+    const service=await server.getPrimaryService(0xffe0);
+    const characteristic=await service.getCharacteristic(0xffe1);
+    if(!characteristic.properties.notify&&!characteristic.properties.indicate)throw new Error('The BLE characteristic does not support notifications.');
+    if(!characteristic.properties.write&&!characteristic.properties.writeWithoutResponse)throw new Error('The BLE characteristic does not support writes.');
+    characteristic.addEventListener('characteristicvaluechanged',event=>{
+      receiveChunk(new TextDecoder().decode(event.target.value));
+    });
+    await characteristic.startNotifications();
+    bleDevice=device;
+    bleCharacteristic=characteristic;
+    device.addEventListener('gattserverdisconnected',()=>{
+      if(bleDevice!==device)return;
+      bleDevice=null;
+      bleCharacteristic=null;
+      status.textContent='Disconnected.';
+      updateSendButton();
+    });
+    status.textContent=`Connected to ${device.name||'SoftRF'}.`;
+    updateSendButton();
+    await pollSettings();
+  }catch(error){
+    bleDevice=null;
+    bleCharacteristic=null;
+    status.textContent=`Bluetooth connection failed: ${error.message||error}`;
+    updateSendButton();
+  }
+}
+
+function disconnectBluetooth(){
+  if(bleDevice?.gatt?.connected)bleDevice.gatt.disconnect();
+  else{
+    bleDevice=null;
+    bleCharacteristic=null;
+    document.getElementById('ble-status').textContent='Disconnected.';
+  }
+  updateSendButton();
+}
+
+async function sendBluetoothCommand(command){
+  if(!bleCharacteristic||!bleDevice?.gatt?.connected)throw new Error('Connect to SoftRF first.');
+  const bytes=new TextEncoder().encode(`${command}\n`);
+  const properties=bleCharacteristic.properties;
+  const writeChunk=async chunk=>{
+    if(properties.writeWithoutResponse&&typeof bleCharacteristic.writeValueWithoutResponse==='function'){
+      await bleCharacteristic.writeValueWithoutResponse(chunk);
+    }else if(properties.write&&typeof bleCharacteristic.writeValueWithResponse==='function'){
+      await bleCharacteristic.writeValueWithResponse(chunk);
+    }else if((properties.write||properties.writeWithoutResponse)&&typeof bleCharacteristic.writeValue==='function'){
+      await bleCharacteristic.writeValue(chunk);
+    }else{
+      throw new Error('The BLE characteristic does not support writes.');
+    }
+  };
+  if(!properties.write&&!properties.writeWithoutResponse){
+    throw new Error('The BLE characteristic does not support writes.');
+  }
+  for(let offset=0;offset<bytes.length;offset+=20){
+    if(!bleDevice?.gatt?.connected)throw new Error('The BLE connection was lost while sending.');
+    await writeChunk(bytes.slice(offset,offset+20));
+    if(offset+20<bytes.length)await new Promise(resolve=>setTimeout(resolve,20));
+  }
+}
+
+function updateSendButton(){
+  const button=document.getElementById('send-settings-button');
+  if(button)button.disabled=isSending||sendCompleted||!bleCharacteristic||!bleDevice?.gatt?.connected||!document.getElementById('output').textContent.trim();
+}
+
+async function sendSettings(){
+  const commands=document.getElementById('output').textContent.trim().split(/\r?\n/);
+  if(commands.length<2||commands.at(-1)!=='$PSRFC,SAV*3C'){
+    document.getElementById('send-status').textContent='No valid setting changes to send.';
+    return;
+  }
+  const settingCount=commands.length-1;
+  if(!window.confirm(`Send ${settingCount} setting(s)? The device will save and reboot.`))return;
+  isSending=true;
+  form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
+  updateSendButton();
+  const status=document.getElementById('send-status');
+  try{
+    for(let index=0;index<settingCount;index++){
+      await sendBluetoothCommand(commands[index]);
+      status.textContent=`Sent setting ${index+1} of ${settingCount}.`;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    await sendBluetoothCommand(commands.at(-1));
+    sendCompleted=true;
+    status.textContent=`Sent ${settingCount} setting(s). Save command sent; the device may reboot now.`;
+  }catch(error){
+    status.textContent=`Send failed: ${error.message||error}. Some settings may have been applied; the save/reboot command was not sent unless the failure occurred during that command.`;
+  }finally{
+    isSending=false;
+    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=false);
+    updateSendButton();
+  }
+}
+
+async function pollSettings(){
+  waitingForApp=false;
+  clearTimeout(appReadyTimeout);
+  const bridge=window.AppInventor;
+  const useAppBridge=bridge&&typeof bridge.setWebViewString==='function';
+  if(!useAppBridge&&(!bleCharacteristic||!bleDevice?.gatt?.connected)){
+    document.getElementById('read-status').textContent='Connect to SoftRF before reading settings.';
+    return;
+  }
+  const command=sentence('PSRFS,?');
+  bridgeLength=0;
+  receiveBuffer='';
+  readCount=0;
+  storageSource='';
+  reading=true;
+  for(const control of form.querySelectorAll('[data-setting]')){
+    control.dataset.current='';
+    if(control.dataset.dirty!=='true')control.value='';
+  }
+  updateOutput();
+  document.getElementById('storage-status').textContent='Waiting for storage source…';
+  document.getElementById('read-status').textContent=useAppBridge?'':'Waiting for settings from the device…';
+  clearTimeout(readTimeout);
+  clearTimeout(readDeadline);
+  readTimeout=setTimeout(finishRead,5000);
+  readDeadline=setTimeout(finishRead,20000);
+  try{
+    if(useAppBridge)bridge.setWebViewString(command);
+    else await sendBluetoothCommand(command);
+  }catch(error){
+    clearTimeout(readTimeout);
+    clearTimeout(readDeadline);
+    reading=false;
+    document.getElementById('read-status').textContent=`Could not send settings query: ${error.message||error}`;
+    document.getElementById('storage-status').textContent='Storage source unavailable because the settings query could not be sent.';
+    reportStorageSource('Unavailable');
+  }
+}
+
+function reportStorageSource(source){
+  if(window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
+    window.AppInventor.setWebViewString(`bridge:storage:${source}`);
+  }
+}
+
+function receiveLine(line){
+  line=line.trim();
+  if(!line)return;
+  const storageMatch=line.match(/\bsettings\s+loaded\s+from\s*:\s*([^,#\r\n]+)/i);
+  if(storageMatch){
+    storageSource=storageMatch[1].trim();
+    document.getElementById('storage-status').textContent=storageSource
+      ?`Settings loaded from: ${storageSource}`
+      :'The device reported an empty storage source.';
+    if(storageSource)reportStorageSource(storageSource);
+    return;
+  }
+  let key;
+  let value;
+  if(line.startsWith('$PSRFS,')){
+    const parts=line.slice(1).split('*',1)[0].split(',');
+    if(parts[1]!=='0'||parts.length<4)return;
+    key=parts[2];
+    value=parts.slice(3).join(',');
+  }else{
+    const setting=line.split('#',1)[0].trim();
+    const separator=setting.indexOf(',');
+    if(separator<1)return;
+    key=setting.slice(0,separator).trim();
+    value=setting.slice(separator+1).trim();
+  }
+  if(key==='epdidpref')key='idpref';
+  const control=Array.from(form.querySelectorAll('[data-setting]')).find(item=>item.dataset.setting===key);
+  if(!control)return;
+  control.dataset.current=value;
+  if(control.dataset.dirty!=='true'){
+    if(control.tagName==='SELECT'&&!Array.from(control.options).some(option=>option.value===value)){
+      const option=document.createElement('option');
+      option.value=value;
+      option.textContent=`${value} (reported by device)`;
+      control.append(option);
+    }
+    control.value=value;
+  }
+  readCount++;
+  updateOutput();
+}
+
+function finishRead(){
+  if(!reading)return;
+  pollBridge();
+  if(!reading)return;
+  reading=false;
+  const pendingLine=receiveBuffer.trim();
+  receiveBuffer='';
+  if(pendingLine)receiveLine(pendingLine);
+  clearTimeout(readTimeout);
+  clearTimeout(readDeadline);
+  if(window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
+    window.AppInventor.setWebViewString('bridge:stop');
+  }
+  if(!storageSource){
+    document.getElementById('storage-status').textContent='Storage source not reported by device.';
+    reportStorageSource('Not reported');
+  }
+  document.getElementById('read-status').textContent=readCount
+    ?(window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'?'':`Received ${readCount} setting value(s).`)
+    :'No settings received. Check the BLE connection and firmware.';
+}
+
+function receiveChunk(chunk){
+  if(!reading)return;
+  clearTimeout(readTimeout);
+  readTimeout=setTimeout(finishRead,1500);
+  receiveBuffer+=String(chunk).replace(/\0/g,'');
+  const lines=receiveBuffer.split(/\r\n|\n|\r/);
+  receiveBuffer=lines.pop();
+  for(const line of lines)receiveLine(line);
+  if(receiveBuffer.length>2048)receiveBuffer=receiveBuffer.slice(-512);
+}
+
+function pollBridge(){
+  const bridge=window.AppInventor;
+  if(!bridge||typeof bridge.getWebViewString!=='function')return;
+  const value=String(bridge.getWebViewString()||'');
+  if(value==='bridge:refresh'){
+    pollSettings();
+    return;
+  }
+  if(waitingForApp&&(value==='bridge:connected'||value==='bridge:not-ready')){
+    waitingForApp=false;
+    clearTimeout(appReadyTimeout);
+    if(value==='bridge:connected')pollSettings();
+    else document.getElementById('read-status').textContent='Connect to SoftRF before reading settings.';
+    return;
+  }
+  if(!reading)return;
+  if(value==='overflow|'){
+    clearTimeout(readTimeout);
+    clearTimeout(readDeadline);
+    reading=false;
+    document.getElementById('read-status').textContent='Too much Bluetooth data to read settings. Try again.';
+    document.getElementById('storage-status').textContent='Storage source unavailable because the read was interrupted.';
+    reportStorageSource('Unavailable');
+    return;
+  }
+  if(!value.startsWith('rx|'))return;
+  const data=value.slice(3);
+  if(data.length<bridgeLength){
+    clearTimeout(readTimeout);
+    clearTimeout(readDeadline);
+    reading=false;
+    bridge.setWebViewString('bridge:stop');
+    document.getElementById('read-status').textContent='Settings data was interrupted. Read current settings again.';
+    document.getElementById('storage-status').textContent='Storage source unavailable because the read was interrupted.';
+    reportStorageSource('Unavailable');
+    return;
+  }
+  if(data.length===bridgeLength)return;
+  receiveChunk(data.slice(bridgeLength));
+  bridgeLength=data.length;
+}
+
+function updateOutput(){
+  const lines=[];
+  let invalid='';
+  for(const control of form.querySelectorAll('[data-setting]')){
+    if(control.dataset.dirty!=='true')continue;
+    let value=control.value.trim();
+    if(!value)continue;
+    if(control.dataset.validation==='hex6'||control.dataset.validation==='team')value=value.toUpperCase();
+    if(control.dataset.validation==='hex6'&&!/^[0-9a-fA-F]{6}$/.test(value)){
+      invalid='Aircraft IDs must be exactly six hexadecimal digits.';
+      break;
+    }
+    if(control.dataset.validation==='loginterval'&&(!/^\d+$/.test(value)||Number(value)<1||Number(value)>255)){
+      invalid='Log interval must be a whole number from 1 to 255.';
+      break;
+    }
+    if(value===control.dataset.current)continue;
+    const body=`PSRFS,0,${control.dataset.setting},${value}`;
+    lines.push(`$${body}*${checksum(body)}`);
+  }
+  const output=document.getElementById('output');
+  const status=document.getElementById('status');
+  output.textContent=invalid?'':lines.length?`${lines.join('\n')}\n$PSRFC,SAV*3C`:'';
+  status.textContent=invalid|| (lines.length?`${lines.length} setting(s) ready to send.`:'No changes selected.');
+  updateSendButton();
+}
+
+function markChanged(event){
+  if(event.target.matches('[data-setting]')){
+    event.target.dataset.dirty='true';
+    sendCompleted=false;
+    document.getElementById('send-status').textContent='';
+  }
+  updateOutput();
+}
+
+form.addEventListener('input',markChanged);
+form.addEventListener('change',markChanged);
+initializeConnectionControls();
+window.addEventListener('pagehide',()=>{
+  if(reading&&window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
+    window.AppInventor.setWebViewString('bridge:stop');
+  }
+});
+setInterval(pollBridge,5);
+</script>
+</body>
+</html>

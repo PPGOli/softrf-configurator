@@ -21,9 +21,23 @@ const version = 1;
 // Compute NMEA checksum and display it
 function UpdateChecksum()
 {
-  var cmd = "PSRFS,"
+  var key = document.getElementById("igc_key").value.trim();
+  var status = document.getElementById("key_status");
+  if (!key) {
+    settext(document.getElementById("output"), "");
+    status.textContent = "Leave blank to keep the current key.";
+    return;
+  }
+  if (!/^[0-9A-Fa-f]{32}$/.test(key)) {
+    settext(document.getElementById("output"), "");
+    status.textContent = "Enter exactly 32 hexadecimal characters.";
+    return;
+  }
+
+  status.textContent = "This command saves the key and reboots the device.";
+  var cmd = "PSRFK,"
       + version + ","
-      + document.getElementById("igc_key").value;
+      + key.toUpperCase();
 
 
   // Compute the checksum by XORing all the character values in the string.
@@ -63,7 +77,7 @@ function SelIGCKey()
 function InitSettings()
 {
 //  document.getElementById("ver").value   = 1;
-  document.getElementById("igc_key").value = "00000000000000000000000000000000";
+  document.getElementById("igc_key").value = "";
 
   UpdateChecksum();
 }
@@ -80,10 +94,11 @@ function InitSettings()
 <tr>
 <th align=left>IGC key (HEX)</th>
 <td align=right>
-<INPUT type="text" id="IGCKey" maxlength="32" size="32" value="00000000000000000000000000000000" onchange="SelIGCKey()">
+<INPUT type="text" id="IGCKey" maxlength="32" size="32" value="" onchange="SelIGCKey()">
 </td>
 </tr>
 </table>
+<p id="key_status">Leave blank to keep the current key.</p>
 <!-- IGC key:  --><input type="hidden" id="igc_key" size="32">
 <h3 align=center>NMEA control sentence:</h3>
 <hr>
