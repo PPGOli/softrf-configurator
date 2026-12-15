@@ -58,6 +58,7 @@ const groups=[
   ]],
   ['primary','Other output settings',[
     ['baud_rate','Main baud rate',[[0,'Default 38400'],[1,'4800'],[2,'9600'],[3,'19200'],[4,'38400'],[5,'57600'],[6,'115200']]],
+    ['gn_to_gp','GNSS talker ID',[[0,'Original'],[1,'Convert to GP']]],
     ['gdl90','GDL90 output',outputDestinations],
     ['d1090','Dump1090 output',outputDestinations]
   ]],
@@ -92,7 +93,7 @@ const settingHelp={
   id_method:'Chooses which aircraft or device ID is transmitted. ICAO and Override use the Aircraft ID field; Random and Anonymous use generated IDs.',
   aircraft_id:'Enter six hexadecimal digits for the aircraft ICAO ID or an override ID. The ID method determines whether this value is transmitted.',
   fanet_name:'Name transmitted in FANET name messages. If empty, the firmware may use an IGC field instead. Avoid unsupported characters such as commas and #.',
-  ignore_id:'Six-digit hexadecimal ID to exclude from traffic and collision warnings. Use 000000 to disable this filter.',
+  ignore_id:'Six-digit hexadecimal ID to exclude from traffic and collision warnings, except FANET traffic. Use 000000 to disable this filter.',
   follow_id:'Six-digit hexadecimal ID to prioritize in traffic reports. Use 000000 to disable. Collision threats still take priority.',
   relay:'Controls retransmission of other traffic: Off, opted-in landed-out traffic, all traffic, or relay-only operation.',
   hrange:'Maximum horizontal range for traffic reporting, in kilometres.',
@@ -125,8 +126,9 @@ const settingHelp={
   nmea2_e:'Choose forwarded external data and alarm/strobe messages for the secondary output. Enabling either also enables forwarding in this firmware.',
   nmea2_d:'Enable or disable diagnostic sentences on the secondary output.',
   gdl90:'Select an output for GDL90 data, normally Off. Avoid using the same destination as an NMEA output.',
-  d1090:'Select an output for Dump1090 data, normally Off. It is not included in the M1 build; avoid sharing an NMEA destination.',
+  d1090:'Select an output for Dump1090 data, normally Off. The original M1 firmware does not include it; compatible ports must advertise support. Avoid sharing an NMEA destination.',
   baud_rate:'Sets the main serial/USB data speed. The default is 38400 baud; the connected equipment must use the same speed.',
+  gn_to_gp:'Converts forwarded GNSS talker IDs such as GN, GA and GL to GP for older equipment; recalculates the NMEA checksum.',
   logflight:'Controls IGC flight logging and whether nearby or other traffic is included. Logging requires supported storage.',
   loginterval:'Time between recorded flight positions, in seconds, from 1 to 255.',
   compflash:'Controls compressed flight logs. On the M1, Off records IGC files and On records compressed IGZ files.',
@@ -164,13 +166,19 @@ const maskControls={};
 const profiledControls={};
 const protocolReadbacks={};
 let outputProfile='';
-function availableMaskBits(type){
-  return maskTypes[type].filter(([bit])=>outputProfile!=='m1'||type!=='sensors'||bit!==0x40);
+let m1D1090Supported=false;
+let m1LimitedTraffic=false;
+let m1LimitedGnss=false;
+function availableMaskBits(type,key){
+  return maskTypes[type].filter(([bit])=>
+    (outputProfile!=='m1'||type!=='sensors'||bit!==0x40)&&
+    (outputProfile!=='m1'||!m1LimitedGnss||key!=='nmea_g'||bit===0x01)&&
+    (outputProfile!=='m1'||!m1LimitedTraffic||key!=='nmea_t'||bit===0x01));
 }
-function maskOptions(type){
+function maskOptions(type,key){
   if(type==='debug')return [[0,'Off'],[1,'On']];
   const combinations=[[0,[]]];
-  for(const [bit,description] of availableMaskBits(type)){
+  for(const [bit,description] of availableMaskBits(type,key)){
     for(const [value,names] of combinations.slice()){
       combinations.push([value|bit,[...names,description]]);
     }
@@ -231,7 +239,7 @@ for(const [page,title,fields] of groups){
       control.dataset.current='';
       control.dataset.dirty='false';
       addPlaceholder(control,'Read device first');
-      for(const [value,text] of maskOptions(type)){
+      for(const [value,text] of maskOptions(type,key)){
         const option=document.createElement('option');
         option.value=hexByte(value);
         option.textContent=`${option.value} - ${text}`;
@@ -239,7 +247,7 @@ for(const [page,title,fields] of groups){
       }
       control.value='';
       control.disabled=true;
-      const bits=availableMaskBits(type).reduce((value,[bit])=>value|bit,0);
+      const bits=availableMaskBits(type,key).reduce((value,[bit])=>value|bit,0);
       maskControls[key]={control,bits,type};
       row.append(name,control);
       appendSettingHelp(row,key,label);
@@ -325,7 +333,7 @@ function showSettingsPage(page){
 
 function availableDestinations(key){
   if(outputProfile!=='m1')return outputDestinations;
-  return outputDestinations.filter(([value])=>key==='d1090'?value===0:[0,4,5].includes(value));
+  return outputDestinations.filter(([value])=>key==='d1090'&&!m1D1090Supported?value===0:[0,4,5].includes(value));
 }
 
 function setOutputProfile(profile){
@@ -337,11 +345,11 @@ function setOutputProfile(profile){
     if(!control.dataset.outputDestination&&!maskControls[key]&&!profiledControls[key])continue;
     const selected=control.value;
     const mask=maskControls[key];
-    if(control.dataset.outputDestination||profiledControls[key])control.disabled=!profile||isSending;
-    if(mask)mask.bits=availableMaskBits(mask.type).reduce((value,[bit])=>value|bit,0);
+    if(control.dataset.outputDestination||profiledControls[key])control.disabled=!profile||isSending||readOnly;
+    if(mask)mask.bits=availableMaskBits(mask.type,key).reduce((value,[bit])=>value|bit,0);
     control.replaceChildren();
     addPlaceholder(control,mask?'Read device first':'Not read');
-    const options=mask?maskOptions(mask.type):profiledControls[key]?profileOptions(key,profiledControls[key]):availableDestinations(key);
+    const options=mask?maskOptions(mask.type,key):profiledControls[key]?profileOptions(key,profiledControls[key]):availableDestinations(key);
     for(const [value,text] of options){
       const option=document.createElement('option');
       option.value=mask?hexByte(value):String(value);
@@ -361,7 +369,7 @@ function refreshMask(key){
   const {control,bits,type}=maskControls[key];
   const current=control.dataset.current;
   const valid=/^[0-9a-fA-F]{1,2}$/.test(current);
-  control.disabled=!outputProfile||!valid||isSending;
+  control.disabled=!outputProfile||!valid||isSending||readOnly;
   if(control.dataset.dirty!=='true'){
     const value=valid?parseInt(current,16):0;
     const selected=valid?hexByte(type==='debug'?(value?1:0):value&bits):'';
@@ -399,9 +407,41 @@ let bleDevice=null;
 let bleCharacteristic=null;
 let isSending=false;
 let sendCompleted=false;
+let sendError='';
+let readOnly=false;
+let transactionMode=false;
+let transactionNeedsRead=false;
+const stagedWriter=softRFStagedWriter(sendBluetoothCommand,()=>{
+  if(bleDevice?.gatt?.connected)bleDevice.gatt.disconnect();
+});
 let infoTimeout;
 let lastInfoMessage='';
 let startReadAfterInfo=false;
+const appSettingsSender=softRFAppSettingsSender({
+  blocked:()=>reading||isSending||readOnly,
+  output:()=>document.getElementById('output').textContent,
+  transaction:()=>transactionMode,
+  sentence,
+  status:message=>{document.getElementById('status').textContent=message;},
+  sending:()=>{
+    isSending=true;
+    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
+    for(const key of Object.keys(maskControls))refreshMask(key);
+  },
+  done:error=>{
+    isSending=false;
+    if(error==='READ_ONLY')markReadOnly();
+    else{
+      form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=false);
+      for(const key of Object.keys(maskControls))refreshMask(key);
+      for(const control of form.querySelectorAll('[data-setting]')){
+        if(control.dataset.outputDestination||profiledControls[control.dataset.setting])
+          control.disabled=!outputProfile;
+      }
+    }
+  }
+});
+window.startAppSettingsSend=()=>appSettingsSender.start();
 const standaloneProfile=window.AppInventor?'':new URLSearchParams(window.location.search).get('profile');
 
 function selectedProfile(selection){
@@ -439,8 +479,8 @@ function applyDeviceInfo(model,software,selection){
 
 async function requestDeviceInfo(){
   const status=document.getElementById('device-info-status');
-  if(reading){
-    status.textContent='Wait for the settings read to finish before retrying device detection.';
+  if(reading||isSending){
+    status.textContent='Wait for the settings operation to finish before retrying device detection.';
     return;
   }
   const bridge=window.AppInventor;
@@ -504,22 +544,24 @@ async function connectBluetooth(){
     return;
   }
   status.textContent='Choose your SoftRF device…';
+  let device;
   try{
-    const device=await navigator.bluetooth.requestDevice({filters:[{services:[0xffe0]}],optionalServices:[0x180a]});
+    device=await navigator.bluetooth.requestDevice(softRFBluetoothOptions([0x180a]));
     const server=await device.gatt.connect();
-    const service=await server.getPrimaryService(0xffe0);
-    const characteristic=await service.getCharacteristic(0xffe1);
-    if(!characteristic.properties.notify&&!characteristic.properties.indicate)throw new Error('The BLE characteristic does not support notifications.');
-    if(!characteristic.properties.write&&!characteristic.properties.writeWithoutResponse)throw new Error('The BLE characteristic does not support writes.');
-    characteristic.addEventListener('characteristicvaluechanged',event=>{
-      receiveChunk(new TextDecoder().decode(event.target.value));
+    const {write,notify}=await softRFSerialCharacteristics(server);
+    readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+    notify.addEventListener('characteristicvaluechanged',event=>{
+      if(bleDevice!==device)return;
+      const chunk=new TextDecoder().decode(event.target.value);
+      receiveChunk(chunk);
     });
-    await characteristic.startNotifications();
+    await notify.startNotifications();
     bleDevice=device;
-    bleCharacteristic=characteristic;
+    bleCharacteristic=write;
     resetDeviceInfo();
     device.addEventListener('gattserverdisconnected',()=>{
       if(bleDevice!==device)return;
+      stagedWriter.disconnect();
       bleDevice=null;
       bleCharacteristic=null;
       resetDeviceInfo();
@@ -531,6 +573,7 @@ async function connectBluetooth(){
     await requestDeviceInfo();
     await pollSettings();
   }catch(error){
+    if(device?.gatt?.connected)device.gatt.disconnect();
     bleDevice=null;
     bleCharacteristic=null;
     status.textContent=`Bluetooth connection failed: ${error.message||error}`;
@@ -549,7 +592,7 @@ function disconnectBluetooth(){
   updateSendButton();
 }
 
-async function sendBluetoothCommand(command){
+async function sendBluetoothCommand(command,settingWrite=false){
   if(!bleCharacteristic||!bleDevice?.gatt?.connected)throw new Error('Connect to SoftRF first.');
   const bytes=new TextEncoder().encode(`${command}\n`);
   const properties=bleCharacteristic.properties;
@@ -568,6 +611,7 @@ async function sendBluetoothCommand(command){
     throw new Error('The BLE characteristic does not support writes.');
   }
   for(let offset=0;offset<bytes.length;offset+=20){
+    if(settingWrite&&(readOnly||sendError))throw new Error('Device rejected the settings transaction.');
     if(!bleDevice?.gatt?.connected)throw new Error('The BLE connection was lost while sending.');
     await writeChunk(bytes.slice(offset,offset+20));
     if(offset+20<bytes.length)await new Promise(resolve=>setTimeout(resolve,20));
@@ -576,45 +620,81 @@ async function sendBluetoothCommand(command){
 
 function updateSendButton(){
   const button=document.getElementById('send-settings-button');
-  if(button)button.disabled=isSending||sendCompleted||!bleCharacteristic||!bleDevice?.gatt?.connected||!document.getElementById('output').textContent.trim();
+  if(button)button.disabled=readOnly||isSending||sendCompleted||transactionNeedsRead||!bleCharacteristic||!bleDevice?.gatt?.connected||!document.getElementById('output').textContent.trim();
+}
+
+function markReadOnly(){
+  readOnly=true;
+  form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
+  document.getElementById('send-status').textContent=softRFReadOnlyMessage(storageSource);
+  updateOutput();
+}
+
+function markSendError(reason){
+  if(!isSending&&(reading||!sendCompleted))return;
+  sendError=`Device rejected the settings transaction (${reason}). Save is not confirmed; read settings again.`;
+  sendCompleted=true;
+  document.getElementById('send-status').textContent=sendError;
+  updateSendButton();
 }
 
 async function sendSettings(){
+  if(readOnly)return;
+  if(transactionNeedsRead){
+    document.getElementById('send-status').textContent='Read settings again before sending another transaction.';
+    return;
+  }
   const commands=document.getElementById('output').textContent.trim().split(/\r?\n/);
   if(commands.length<2||commands.at(-1)!=='$PSRFC,SAV*3C'){
     document.getElementById('send-status').textContent='No valid setting changes to send.';
     return;
   }
-  const settingCount=commands.length-1;
-  if(!window.confirm(`Send ${settingCount} setting(s)? The device will save and reboot.`))return;
+  const settingCount=commands.length-1-(transactionMode?1:0);
+  if(settingCount<1||(transactionMode&&commands[0]!==sentence(`PSRFS,0,txn_count,${settingCount}`))){
+    document.getElementById('send-status').textContent='Invalid settings transaction; read settings again.';
+    return;
+  }
+  if(!window.confirm(`Send ${settingCount} setting(s) and a save command? Firmware may not support writing. Verify by reading back after reboot.`))return;
+  sendError='';
+  if(transactionMode)transactionNeedsRead=true;
   isSending=true;
   form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
   for(const key of Object.keys(maskControls))refreshMask(key);
   updateSendButton();
   const status=document.getElementById('send-status');
   try{
-    for(let index=0;index<settingCount;index++){
-      await sendBluetoothCommand(commands[index]);
-      status.textContent=`Sent setting ${index+1} of ${settingCount}.`;
-      await new Promise(resolve=>setTimeout(resolve,50));
+    for(let index=0;index<commands.length-1;index++){
+      if(transactionMode)await stagedWriter.send(commands[index]);
+      else await sendBluetoothCommand(commands[index],true);
+      if(readOnly||sendError)break;
+      if(!transactionMode||index>0)status.textContent=`Transmitted setting ${index+(transactionMode?0:1)} of ${settingCount}; not yet verified.`;
+      if(!transactionMode)await new Promise(resolve=>setTimeout(resolve,50));
     }
-    await sendBluetoothCommand(commands.at(-1));
-    sendCompleted=true;
-    status.textContent=`Sent ${settingCount} setting(s). Save command sent; the device may reboot now.`;
+    if(!readOnly&&!sendError){
+      await sendBluetoothCommand(commands.at(-1),true);
+      if(!readOnly&&!sendError){
+        sendCompleted=true;
+        status.textContent='Commands transmitted; device acceptance and save are not confirmed. Read settings again after reboot.';
+      }
+    }
   }catch(error){
-    status.textContent=`Send failed: ${error.message||error}. Some settings may have been applied; the save/reboot command was not sent unless the failure occurred during that command.`;
+    if(!readOnly&&!sendError)status.textContent=`Send failed: ${error.message||error}. Some settings may have been applied; the save/reboot command was not sent unless the failure occurred during that command.`;
   }finally{
     isSending=false;
-    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=false);
+    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=readOnly);
     for(const key of Object.keys(maskControls))refreshMask(key);
     for(const control of form.querySelectorAll('[data-setting]')){
-      if(control.dataset.outputDestination||profiledControls[control.dataset.setting])control.disabled=!outputProfile;
+      if(control.dataset.outputDestination||profiledControls[control.dataset.setting])control.disabled=readOnly||!outputProfile;
     }
     updateSendButton();
   }
 }
 
 async function pollSettings(){
+  if(isSending){
+    document.getElementById('read-status').textContent='Wait for the settings transaction to finish.';
+    return;
+  }
   startReadAfterInfo=false;
   waitingForApp=false;
   clearTimeout(appReadyTimeout);
@@ -625,6 +705,12 @@ async function pollSettings(){
     return;
   }
   const command=sentence('PSRFS,?');
+  if(useAppBridge)readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+  transactionMode=false;
+  m1D1090Supported=false;
+  m1LimitedTraffic=false;
+  m1LimitedGnss=false;
+  setOutputProfile(outputProfile);
   bridgeLength=0;
   receiveBuffer='';
   readCount=0;
@@ -692,10 +778,6 @@ function updateProtocolReadback(control){
 function receiveLine(line){
   line=line.trim();
   if(!line)return;
-  if(retryKey&&line.startsWith('$PSRFS,')){
-    const reply=line.match(/^\$(PSRFS,0,([^,*]+),[^*]*)\*([0-9a-f]{2})$/i);
-    if(!reply||checksum(reply[1])!==reply[3].toUpperCase())return;
-  }
   const storageMatch=line.match(/\bsettings\s+loaded\s+from\s*:\s*([^,#\r\n]+)/i);
   if(storageMatch){
     storageSource=storageMatch[1].trim();
@@ -708,16 +790,35 @@ function receiveLine(line){
   let key;
   let value;
   if(line.startsWith('$PSRFS,')){
-    const parts=line.slice(1).split('*',1)[0].split(',');
-    if(parts[1]!=='0'||parts.length<4)return;
-    key=parts[2];
-    value=parts.slice(3).join(',');
+    const reply=softRFSettingReply(line);
+    if(!reply)return;
+    key=reply.key;
+    value=reply.value;
   }else{
     const setting=line.split('#',1)[0].trim();
     const separator=setting.indexOf(',');
     if(separator<1)return;
     key=setting.slice(0,separator).trim();
     value=setting.slice(separator+1).trim();
+  }
+  if(key==='config_transaction'&&value==='1'){
+    transactionMode=true;
+    return;
+  }
+  if(key==='config_d1090'&&value==='1'){
+    m1D1090Supported=true;
+    if(outputProfile==='m1')setOutputProfile(outputProfile);
+    return;
+  }
+  if(key==='config_m1_nmea_t'&&value==='1'){
+    m1LimitedTraffic=true;
+    if(outputProfile==='m1')setOutputProfile(outputProfile);
+    return;
+  }
+  if(key==='config_m1_nmea_g'&&value==='1'){
+    m1LimitedGnss=true;
+    if(outputProfile==='m1')setOutputProfile(outputProfile);
+    return;
   }
   if(key==='idpref')key='epdidpref';
   if(key===retryKey&&!line.startsWith('$PSRFS,'))return;
@@ -798,6 +899,10 @@ function finishRead(){
   if(retryFailures.length&&!retryReadError){
     retryReadError=`Settings not reported by the device: ${retryFailures.map(key=>key==='antighost'?'ghost removal':key).join(', ')}.`;
   }
+  if(readCount&&transactionMode&&!maskReadError&&!retryReadError){
+    appSettingsSender.resetAfterRead();
+    transactionNeedsRead=false;
+  }
   for(const key of Object.keys(maskControls))refreshMask(key);
   updateOutput();
   clearTimeout(readTimeout);
@@ -817,7 +922,11 @@ function finishRead(){
   }
 }
 
+let readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+
 function receiveChunk(chunk){
+  readOnlyReplies(chunk);
+  stagedWriter.receive(chunk);
   if(!reading)return;
   clearTimeout(readTimeout);
   readTimeout=setTimeout(finishRead,1500);
@@ -839,6 +948,7 @@ function pollBridge(){
   const bridge=window.AppInventor;
   if(!bridge||typeof bridge.getWebViewString!=='function')return;
   const value=String(bridge.getWebViewString()||'');
+  if(appSettingsSender.poll(value))return;
   if(value.startsWith('info|')){
     if(value===lastInfoMessage)return;
     lastInfoMessage=value;
@@ -893,8 +1003,8 @@ function pollBridge(){
 
 function updateOutput(){
   const lines=[];
-  let invalid='';
-  if(settingsPage==='device'&&outputProfile==='m1'&&!reading){
+  let invalid=readOnly?'Device reports settings are read-only; changes cannot be sent.':'';
+  if(!invalid&&settingsPage==='device'&&outputProfile==='m1'&&!reading){
     const primary=settingControl('protocol');
     const alternate=settingControl('altprotocol');
     const changed=[primary,alternate].some(control=>control.dataset.dirty==='true'&&control.value!==control.dataset.current);
@@ -909,6 +1019,10 @@ function updateOutput(){
     if(control.dataset.dirty!=='true')continue;
     if(reading){
       invalid='Wait for the settings read to finish before sending changes.';
+      break;
+    }
+    if((transactionMode||control.dataset.setting==='gn_to_gp')&&!control.dataset.current){
+      invalid=`${control.dataset.setting} was not reported by this device and cannot be changed.`;
       break;
     }
     let value=control.value.trim();
@@ -972,12 +1086,14 @@ function updateOutput(){
   }
   const output=document.getElementById('output');
   const status=document.getElementById('status');
-  output.textContent=invalid?'':lines.length?`${lines.join('\n')}\n$PSRFC,SAV*3C`:'';
+  const begin=transactionMode&&lines.length?`${sentence(`PSRFS,0,txn_count,${lines.length}`)}\n`:'';
+  output.textContent=invalid?'':lines.length?`${begin}${lines.join('\n')}\n$PSRFC,SAV*3C`:'';
   status.textContent=invalid|| (lines.length?`${lines.length} setting(s) ready to send.`:'No changes selected.');
   updateSendButton();
 }
 
 function markChanged(event){
+  if(readOnly)return;
   if(event.target.matches('[data-setting]')){
     event.target.dataset.dirty='true';
     sendCompleted=false;
@@ -990,6 +1106,7 @@ form.addEventListener('input',markChanged);
 form.addEventListener('change',markChanged);
 initializeConnectionControls();
 window.addEventListener('pagehide',()=>{
+  if(appSettingsSender.active())appSettingsSender.cancel();
   if(reading&&window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
     window.AppInventor.setWebViewString('bridge:stop');
   }

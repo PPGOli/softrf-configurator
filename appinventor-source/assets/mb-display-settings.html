@@ -24,7 +24,7 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <hr>
 <h1>Display settings</h1>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
-<p>These options are firmware- and hardware-dependent and are intended for devices with a supported display. Blank fields are left unchanged. Sending selected settings saves them and reboots the device.</p>
+<p>These options are firmware- and hardware-dependent and are intended for devices with a supported display. Blank fields are left unchanged. Sending requests a save and reboot, but firmware may not support writing. Verify changes by reading them back.</p>
 <div id="pc-ble-controls" hidden>
 <button type="button" onclick="connectBluetooth()">Connect to SoftRF</button>
 <button type="button" onclick="disconnectBluetooth()">Disconnect</button>
@@ -42,6 +42,7 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <hr><hr>
 <h4><span id="output"></span></h4>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
+<script src="mb-ble.js"></script>
 <script>
 const fields=[
   ['units','Units',[[0,'Metric'],[1,'Imperial'],[2,'Mixed']]],
@@ -122,6 +123,30 @@ let bleDevice=null;
 let bleCharacteristic=null;
 let isSending=false;
 let sendCompleted=false;
+let sendError='';
+let readOnly=false;
+let transactionMode=false;
+let transactionNeedsRead=false;
+const stagedWriter=softRFStagedWriter(sendBluetoothCommand,()=>{
+  if(bleDevice?.gatt?.connected)bleDevice.gatt.disconnect();
+});
+const appSettingsSender=softRFAppSettingsSender({
+  blocked:()=>reading||isSending||readOnly,
+  output:()=>document.getElementById('output').textContent,
+  transaction:()=>transactionMode,
+  sentence,
+  status:message=>{document.getElementById('status').textContent=message;},
+  sending:()=>{
+    isSending=true;
+    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
+  },
+  done:error=>{
+    isSending=false;
+    if(error==='READ_ONLY')markReadOnly();
+    else form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=false);
+  }
+});
+window.startAppSettingsSend=()=>appSettingsSender.start();
 
 function initializeConnectionControls(){
   const bridge=window.AppInventor;
@@ -152,21 +177,23 @@ async function connectBluetooth(){
     return;
   }
   status.textContent='Choose your SoftRF device…';
+  let device;
   try{
-    const device=await navigator.bluetooth.requestDevice({filters:[{services:[0xffe0]}]});
+    device=await navigator.bluetooth.requestDevice(softRFBluetoothOptions());
     const server=await device.gatt.connect();
-    const service=await server.getPrimaryService(0xffe0);
-    const characteristic=await service.getCharacteristic(0xffe1);
-    if(!characteristic.properties.notify&&!characteristic.properties.indicate)throw new Error('The BLE characteristic does not support notifications.');
-    if(!characteristic.properties.write&&!characteristic.properties.writeWithoutResponse)throw new Error('The BLE characteristic does not support writes.');
-    characteristic.addEventListener('characteristicvaluechanged',event=>{
-      receiveChunk(new TextDecoder().decode(event.target.value));
+    const {write,notify}=await softRFSerialCharacteristics(server);
+    readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+    notify.addEventListener('characteristicvaluechanged',event=>{
+      if(bleDevice!==device)return;
+      const chunk=new TextDecoder().decode(event.target.value);
+      receiveChunk(chunk);
     });
-    await characteristic.startNotifications();
+    await notify.startNotifications();
     bleDevice=device;
-    bleCharacteristic=characteristic;
+    bleCharacteristic=write;
     device.addEventListener('gattserverdisconnected',()=>{
       if(bleDevice!==device)return;
+      stagedWriter.disconnect();
       bleDevice=null;
       bleCharacteristic=null;
       status.textContent='Disconnected.';
@@ -176,6 +203,7 @@ async function connectBluetooth(){
     updateSendButton();
     await pollSettings();
   }catch(error){
+    if(device?.gatt?.connected)device.gatt.disconnect();
     bleDevice=null;
     bleCharacteristic=null;
     status.textContent=`Bluetooth connection failed: ${error.message||error}`;
@@ -193,7 +221,7 @@ function disconnectBluetooth(){
   updateSendButton();
 }
 
-async function sendBluetoothCommand(command){
+async function sendBluetoothCommand(command,settingWrite=false){
   if(!bleCharacteristic||!bleDevice?.gatt?.connected)throw new Error('Connect to SoftRF first.');
   const bytes=new TextEncoder().encode(`${command}\n`);
   const properties=bleCharacteristic.properties;
@@ -212,6 +240,7 @@ async function sendBluetoothCommand(command){
     throw new Error('The BLE characteristic does not support writes.');
   }
   for(let offset=0;offset<bytes.length;offset+=20){
+    if(settingWrite&&(readOnly||sendError))throw new Error('Device rejected the settings transaction.');
     if(!bleDevice?.gatt?.connected)throw new Error('The BLE connection was lost while sending.');
     await writeChunk(bytes.slice(offset,offset+20));
     if(offset+20<bytes.length)await new Promise(resolve=>setTimeout(resolve,20));
@@ -220,40 +249,76 @@ async function sendBluetoothCommand(command){
 
 function updateSendButton(){
   const button=document.getElementById('send-settings-button');
-  if(button)button.disabled=isSending||sendCompleted||!bleCharacteristic||!bleDevice?.gatt?.connected||!document.getElementById('output').textContent.trim();
+  if(button)button.disabled=readOnly||isSending||sendCompleted||transactionNeedsRead||!bleCharacteristic||!bleDevice?.gatt?.connected||!document.getElementById('output').textContent.trim();
+}
+
+function markReadOnly(){
+  readOnly=true;
+  form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
+  document.getElementById('send-status').textContent=softRFReadOnlyMessage(storageSource);
+  updateOutput();
+}
+
+function markSendError(reason){
+  if(!isSending&&(reading||!sendCompleted))return;
+  sendError=`Device rejected the settings transaction (${reason}). Save is not confirmed; read settings again.`;
+  sendCompleted=true;
+  document.getElementById('send-status').textContent=sendError;
+  updateSendButton();
 }
 
 async function sendSettings(){
+  if(readOnly)return;
+  if(transactionNeedsRead){
+    document.getElementById('send-status').textContent='Read settings again before sending another transaction.';
+    return;
+  }
   const commands=document.getElementById('output').textContent.trim().split(/\r?\n/);
   if(commands.length<2||commands.at(-1)!=='$PSRFC,SAV*3C'){
     document.getElementById('send-status').textContent='No valid setting changes to send.';
     return;
   }
-  const settingCount=commands.length-1;
-  if(!window.confirm(`Send ${settingCount} setting(s)? The device will save and reboot.`))return;
+  const settingCount=commands.length-1-(transactionMode?1:0);
+  if(settingCount<1||(transactionMode&&commands[0]!==sentence(`PSRFS,0,txn_count,${settingCount}`))){
+    document.getElementById('send-status').textContent='Invalid settings transaction; read settings again.';
+    return;
+  }
+  if(!window.confirm(`Send ${settingCount} setting(s) and a save command? Firmware may not support writing. Verify by reading back after reboot.`))return;
+  sendError='';
+  if(transactionMode)transactionNeedsRead=true;
   isSending=true;
   form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=true);
   updateSendButton();
   const status=document.getElementById('send-status');
   try{
-    for(let index=0;index<settingCount;index++){
-      await sendBluetoothCommand(commands[index]);
-      status.textContent=`Sent setting ${index+1} of ${settingCount}.`;
-      await new Promise(resolve=>setTimeout(resolve,50));
+    for(let index=0;index<commands.length-1;index++){
+      if(transactionMode)await stagedWriter.send(commands[index]);
+      else await sendBluetoothCommand(commands[index],true);
+      if(readOnly||sendError)break;
+      if(!transactionMode||index>0)status.textContent=`Transmitted setting ${index+(transactionMode?0:1)} of ${settingCount}; not yet verified.`;
+      if(!transactionMode)await new Promise(resolve=>setTimeout(resolve,50));
     }
-    await sendBluetoothCommand(commands.at(-1));
-    sendCompleted=true;
-    status.textContent=`Sent ${settingCount} setting(s). Save command sent; the device may reboot now.`;
+    if(!readOnly&&!sendError){
+      await sendBluetoothCommand(commands.at(-1),true);
+      if(!readOnly&&!sendError){
+        sendCompleted=true;
+        status.textContent='Commands transmitted; device acceptance and save are not confirmed. Read settings again after reboot.';
+      }
+    }
   }catch(error){
-    status.textContent=`Send failed: ${error.message||error}. Some settings may have been applied; the save/reboot command was not sent unless the failure occurred during that command.`;
+    if(!readOnly&&!sendError)status.textContent=`Send failed: ${error.message||error}. Some settings may have been applied; the save/reboot command was not sent unless the failure occurred during that command.`;
   }finally{
     isSending=false;
-    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=false);
+    form.querySelectorAll('[data-setting]').forEach(control=>control.disabled=readOnly);
     updateSendButton();
   }
 }
 
 async function pollSettings(){
+  if(isSending){
+    document.getElementById('read-status').textContent='Wait for the settings transaction to finish.';
+    return;
+  }
   waitingForApp=false;
   clearTimeout(appReadyTimeout);
   const bridge=window.AppInventor;
@@ -263,6 +328,8 @@ async function pollSettings(){
     return;
   }
   const command=sentence('PSRFS,?');
+  if(useAppBridge)readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+  transactionMode=false;
   bridgeLength=0;
   receiveBuffer='';
   readCount=0;
@@ -313,16 +380,20 @@ function receiveLine(line){
   let key;
   let value;
   if(line.startsWith('$PSRFS,')){
-    const parts=line.slice(1).split('*',1)[0].split(',');
-    if(parts[1]!=='0'||parts.length<4)return;
-    key=parts[2];
-    value=parts.slice(3).join(',');
+    const reply=softRFSettingReply(line);
+    if(!reply)return;
+    key=reply.key;
+    value=reply.value;
   }else{
     const setting=line.split('#',1)[0].trim();
     const separator=setting.indexOf(',');
     if(separator<1)return;
     key=setting.slice(0,separator).trim();
     value=setting.slice(separator+1).trim();
+  }
+  if(key==='config_transaction'&&value==='1'){
+    transactionMode=true;
+    return;
   }
   if(key==='idpref')key='epdidpref';
   const control=Array.from(form.querySelectorAll('[data-setting]')).find(item=>item.dataset.setting===key);
@@ -349,6 +420,10 @@ function finishRead(){
   const pendingLine=receiveBuffer.trim();
   receiveBuffer='';
   if(pendingLine)receiveLine(pendingLine);
+  if(readCount&&transactionMode){
+    appSettingsSender.resetAfterRead();
+    transactionNeedsRead=false;
+  }
   clearTimeout(readTimeout);
   clearTimeout(readDeadline);
   if(window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
@@ -363,7 +438,11 @@ function finishRead(){
     :'No settings received. Check the BLE connection and firmware.';
 }
 
+let readOnlyReplies=softRFReadOnlyReplies(markReadOnly,markSendError);
+
 function receiveChunk(chunk){
+  readOnlyReplies(chunk);
+  stagedWriter.receive(chunk);
   if(!reading)return;
   clearTimeout(readTimeout);
   readTimeout=setTimeout(finishRead,1500);
@@ -378,6 +457,7 @@ function pollBridge(){
   const bridge=window.AppInventor;
   if(!bridge||typeof bridge.getWebViewString!=='function')return;
   const value=String(bridge.getWebViewString()||'');
+  if(appSettingsSender.poll(value))return;
   if(value==='bridge:refresh'){
     pollSettings();
     return;
@@ -418,9 +498,18 @@ function pollBridge(){
 
 function updateOutput(){
   const lines=[];
-  let invalid='';
+  let invalid=readOnly?'Device reports settings are read-only; changes cannot be sent.':'';
   for(const control of form.querySelectorAll('[data-setting]')){
+    if(invalid)break;
     if(control.dataset.dirty!=='true')continue;
+    if(transactionMode&&reading){
+      invalid='Wait for the settings read to finish before sending changes.';
+      break;
+    }
+    if(transactionMode&&!control.dataset.current){
+      invalid=`${control.dataset.setting} was not reported by this device and cannot be changed.`;
+      break;
+    }
     let value=control.value.trim();
     if(!value)continue;
     if(control.dataset.validation==='team')value=value.toUpperCase();
@@ -432,12 +521,14 @@ function updateOutput(){
     const body=`PSRFS,0,${control.dataset.setting},${value}`;
     lines.push(`$${body}*${checksum(body)}`);
   }
-  document.getElementById('output').textContent=invalid?'':lines.length?`${lines.join('\n')}\n$PSRFC,SAV*3C`:'';
+  const begin=transactionMode&&lines.length?`${sentence(`PSRFS,0,txn_count,${lines.length}`)}\n`:'';
+  document.getElementById('output').textContent=invalid?'':lines.length?`${begin}${lines.join('\n')}\n$PSRFC,SAV*3C`:'';
   document.getElementById('status').textContent=invalid||(lines.length?`${lines.length} setting(s) ready to send.`:'No changes selected.');
   updateSendButton();
 }
 
 function markChanged(event){
+  if(readOnly)return;
   if(event.target.matches('[data-setting]')){
     event.target.dataset.dirty='true';
     sendCompleted=false;
@@ -450,6 +541,7 @@ form.addEventListener('input',markChanged);
 form.addEventListener('change',markChanged);
 initializeConnectionControls();
 window.addEventListener('pagehide',()=>{
+  if(appSettingsSender.active())appSettingsSender.cancel();
   if(reading&&window.AppInventor&&typeof window.AppInventor.setWebViewString==='function'){
     window.AppInventor.setWebViewString('bridge:stop');
   }

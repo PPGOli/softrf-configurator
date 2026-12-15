@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SoftRF live NMEA</title>
+<style>
+body{font:15px Arial,sans-serif;background:#f4f6f8;color:#18212b;padding:12px;max-width:760px;margin:auto}
+section{background:#fff;border:1px solid #d5dde4;border-radius:8px;padding:12px;margin:12px 0}
+button{font-size:16px;padding:8px;margin:4px} h1{font-size:22px} h2{font-size:17px}
+p{line-height:1.45} li{margin:8px 0;overflow-wrap:anywhere} #status{font-weight:bold}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px} .note{font-size:13px;color:#596875}
+</style>
+</head>
+<body>
+<h1>Live NMEA</h1>
+<p class="note">Experimental display, not a flight instrument or collision warning. The device must send GNSS and PFLAA traffic over Bluetooth.</p>
+<div id="browser-controls" hidden>
+<button id="connect" type="button">Connect to SoftRF</button>
+<button id="disconnect" type="button">Disconnect</button>
+</div>
+<p id="status" aria-live="polite">Connecting to the app bridge...</p>
+<p id="diagnostics" aria-live="polite"></p>
+<section><h2>Position</h2><p id="position">No valid position received.</p></section>
+<section><h2>Traffic</h2><p class="note">Traffic expires after 30 seconds. Sentence and generated callsign prefixes can indicate a source; other PFLAA source codes do not reliably identify the radio protocol.</p><ul id="traffic"></ul><p id="no-traffic">No recent traffic received.</p></section>
+<section><h2>Received sentence types</h2><ul id="types"></ul><p id="no-types">No valid sentences received.</p></section>
+<section><h2>Recent sentences and data</h2><p class="note">Valid checksummed sentences; newest first. Empty fields remain empty.</p><pre id="sentences">Waiting for data.</pre></section>
+<p><a href="mb-radio-settings.html">Back to device settings</a> (unsent changes are discarded).</p>
+<script src="mb-ble.js"></script>
+<script src="mb-live-nmea.js"></script>
+</body>
+</html>

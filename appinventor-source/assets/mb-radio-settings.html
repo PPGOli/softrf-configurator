@@ -29,12 +29,13 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <hr>
 <h1 id="settings-title">Device settings</h1>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
-<p>Untouched fields are left unchanged; clearing a populated text field removes its value. Sending selected settings saves them and reboots the device. Some options depend on firmware version and hardware. Do not select radio settings unless they match your region and device.</p>
+<p>Untouched fields are left unchanged; clearing a populated text field removes its value. Sending requests a save and reboot, but firmware may not support writing. Verify changes by reading them back. Some options depend on firmware version and hardware. Do not select radio settings unless they match your region and device.</p>
 <p>The Handheld Edition does not support the LED ring. Barometer view requires a sensor. The firmware may reset incompatible primary and alternate protocol combinations.</p>
 <p id="device-info-status" aria-live="polite">Device information not yet available. Select a profile on Info if it cannot be detected.</p>
 <button id="device-info-retry" type="button" onclick="requestDeviceInfo()">Retry device detection</button>
 <p id="m1-output-help" hidden>M1 firmware supports USB and Bluetooth outputs. Dump1090 and AHRS are not included in this firmware build. The device may re-enable an NMEA output after reboot when it is set to Off.</p>
 <p>Switching to another app page discards unsent changes.</p>
+<p><a href="mb-live-nmea.html">Live NMEA and traffic</a></p>
 <div id="pc-ble-controls" hidden>
 <button type="button" onclick="connectBluetooth()">Connect to SoftRF</button>
 <button type="button" onclick="disconnectBluetooth()">Disconnect</button>
@@ -52,6 +53,7 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <hr><hr>
 <h4><span id="output"></span></h4>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
+<script src="mb-ble.js"></script>
 <script src="mb-settings.js"></script>
 </body>
 </html>

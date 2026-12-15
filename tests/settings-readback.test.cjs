@@ -71,6 +71,7 @@ function createPage(filename, profile = 'm1', search = '', useBridge = true) {
     clearTimeout(id) { timers.delete(id); }, setInterval() {},
     TextEncoder, TextDecoder, URLSearchParams,
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'appinventor-source', 'assets', 'mb-ble.js'), 'utf8'), context);
   vm.runInContext(script, context);
   if (filename === 'mb-io-settings.html' && profile) context.setOutputProfile(profile);
   return {
@@ -88,6 +89,26 @@ function createPage(filename, profile = 'm1', search = '', useBridge = true) {
     },
   };
 }
+
+test('settings pages reject corrupt framed readbacks without discarding valid ones', async () => {
+  for (const [filename, key] of [
+    ['mb-radio-settings.html', 'protocol'],
+    ['mb-io-settings.html', 'nmea_g'],
+    ['mb-display-settings.html', 'rotate'],
+  ]) {
+    const page = createPage(filename);
+    await page.context.pollSettings();
+    const initial = page.context.sentence(`PSRFS,0,${key},1`);
+    const changed = page.context.sentence(`PSRFS,0,${key},2`);
+    page.context.receiveChunk(`${initial}\r\n`);
+    assert.equal(page.control(key).dataset.current, '1');
+    const wrongChecksum = changed.slice(0, -2) + (changed.endsWith('00') ? 'FF' : '00');
+    page.context.receiveChunk(`${wrongChecksum}\r\n${changed.slice(0, -3)}\r\n${changed}junk\r\n`);
+    assert.equal(page.control(key).dataset.current, '1');
+    page.context.receiveChunk(`${changed}\r\n`);
+    assert.equal(page.control(key).dataset.current, '2');
+  }
+});
 
 test('Info page model and software choose the verified M1 profile', async () => {
   const page = createPage('mb-io-settings.html', '');
@@ -311,6 +332,25 @@ test('NMEA output labels omit internal setting names', () => {
   ]) {
     assert.equal(page.control(key).parent.querySelector('label').textContent, label);
   }
+});
+
+test('GNSS talker conversion reads back and sends a staged setting', () => {
+  const page = createPage('mb-io-settings.html');
+  page.context.receiveLine('config_transaction,1');
+  page.context.receiveLine('gn_to_gp,0');
+  const control = page.control('gn_to_gp');
+  assert.equal(control.value, '0');
+  control.value = '1';
+  page.context.markChanged({ target: control });
+  assert.match(page.elements.get('output').textContent, /\$PSRFS,0,gn_to_gp,1\*/);
+});
+
+test('GNSS talker conversion cannot be sent without readback on older firmware', () => {
+  const page = createPage('mb-io-settings.html');
+  const control = page.control('gn_to_gp');
+  control.value = '1';
+  page.context.markChanged({ target: control });
+  assert.doesNotMatch(page.elements.get('output').textContent, /\$PSRFS,0,gn_to_gp,1/);
 });
 
 test('radio readback retains fragmented rapid notifications and clears stale values', async () => {
@@ -678,6 +718,31 @@ test('M1 output options match firmware and preserve unsupported readback bits', 
   sensors.value = '03';
   page.context.markChanged({ target: sensors });
   assert.match(page.elements.get('output').textContent, /\$PSRFS,0,nmea_s,43\*/);
+});
+
+test('M1 enables Dump1090 destinations only when firmware advertises support', async () => {
+  const page = createPage('mb-io-settings.html');
+  await page.context.pollSettings();
+  deliver(page, 'config_d1090,1\r\nd1090,0\r\n');
+  assert.deepEqual(page.control('d1090').options.map(option => String(option.value)), ['', '0', '4', '5']);
+  await page.context.pollSettings();
+  assert.deepEqual(page.control('d1090').options.map(option => String(option.value)), ['', '0']);
+});
+
+test('ported M1 advertises its limited primary GNSS and traffic masks', async () => {
+  const page = createPage('mb-io-settings.html');
+  await page.context.pollSettings();
+  deliver(page, 'config_m1_nmea_t,1\r\nconfig_m1_nmea_g,1\r\nnmea_t,01\r\nnmea_g,01\r\n');
+  const traffic = page.control('nmea_t');
+  assert.deepEqual(traffic.options.map(option => String(option.value)), ['', '00', '01']);
+  assert.equal(traffic.value, '01');
+  assert.deepEqual(page.control('nmea_g').options.map(option => String(option.value)), ['', '00', '01']);
+  assert.equal(page.control('nmea2_t').options.some(option => option.value === '04'), true);
+  traffic.value = '00';
+  page.context.markChanged({ target: traffic });
+  assert.match(page.elements.get('output').textContent, /\$PSRFS,0,nmea_t,00\*/);
+  await page.context.pollSettings();
+  assert.equal(traffic.options.some(option => option.value === '04'), true);
 });
 
 test('traffic choices exclude mutually incompatible formats without hiding a reported value', async () => {
@@ -1066,3 +1131,459 @@ for (const filename of ['mb-radio-settings.html', 'mb-io-settings.html', 'mb-dis
     assert.match(page.elements.get('read-status').textContent, /Waiting for settings/);
   });
 }
+
+const nusService = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const nusWrite = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+const nusNotify = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+function notFound() {
+  const error = new Error('not found');
+  error.name = 'NotFoundError';
+  return error;
+}
+
+function bluetoothFixture(page, services) {
+  const requests = [];
+  const listeners = {};
+  const device = {
+    name: 'SoftRF',
+    addEventListener(type, handler) { listeners[type] = handler; },
+    gatt: {
+      connected: false,
+      async connect() { this.connected = true; return this; },
+      disconnect() { this.connected = false; listeners.gattserverdisconnected?.(); },
+      async getPrimaryService(uuid) {
+        requests.push(uuid);
+        if (!services.has(uuid)) throw notFound();
+        return services.get(uuid);
+      },
+    },
+  };
+  let options;
+  page.context.navigator.bluetooth = { async requestDevice(value) { options = value; return device; } };
+  return { device, requests, options: () => options };
+}
+
+function serialCharacteristic(properties, writes) {
+  let listener;
+  return {
+    properties,
+    addEventListener(type, callback) { if (type === 'characteristicvaluechanged') listener = callback; },
+    async startNotifications() { this.subscribed = true; },
+    async writeValueWithoutResponse(bytes) { writes.push(Buffer.from(bytes).toString()); },
+    async writeValueWithResponse(bytes) { writes.push(Buffer.from(bytes).toString()); },
+    receive(text) { listener({ target: { value: new TextEncoder().encode(text) } }); },
+  };
+}
+
+for (const filename of ['mb-radio-settings.html', 'mb-io-settings.html', 'mb-display-settings.html']) {
+  for (const profile of ['NUS', 'HM-10']) {
+    test(`${filename} connects and exchanges data through ${profile}`, async () => {
+      const page = createPage(filename, 'm1', '', false);
+      const writes = [];
+      const write = serialCharacteristic({ writeWithoutResponse: true }, writes);
+      const notify = profile === 'NUS' ? serialCharacteristic({ notify: true }, []) : write;
+      if (profile === 'HM-10') write.properties.notify = true;
+      const ids = [];
+      const service = { async getCharacteristic(id) {
+        ids.push(id);
+        if (id === nusWrite || id === 0xffe1) return write;
+        if (id === nusNotify) return notify;
+        throw notFound();
+      } };
+      const services = new Map([[0xffe0, service]]);
+      if (profile === 'NUS') services.set(nusService, service);
+      const fixture = bluetoothFixture(page, services);
+      await page.context.connectBluetooth();
+      assert.deepEqual(Array.from(fixture.options().filters, filter => filter.services[0]), [nusService, 0xffe0]);
+      assert.deepEqual(Array.from(fixture.options().optionalServices), filename === 'mb-display-settings.html' ? [nusService, 0xffe0] : [nusService, 0xffe0, 0x180a]);
+      assert.deepEqual(fixture.requests.slice(0, profile === 'NUS' ? 1 : 2), profile === 'NUS' ? [nusService] : [nusService, 0xffe0]);
+      assert.deepEqual(ids, profile === 'NUS' ? [nusWrite, nusNotify] : [0xffe1]);
+      assert.equal(notify.subscribed, true);
+      assert.equal(writes.join(''), '$PSRFS,?*57\n');
+      const key = filename === 'mb-io-settings.html' ? 'nmea_out' : 'units';
+      notify.receive(`${key.slice(0, 2)}`);
+      notify.receive(`${key.slice(2)},1\r\n`);
+      assert.equal(page.control(key).value, '1');
+      writes.length = 0;
+      const sending = page.context.sendBluetoothCommand('123456789012345678901');
+      await new Promise(resolve => setImmediate(resolve));
+      page.runTimeout(20);
+      await sending;
+      assert.deepEqual(writes, ['12345678901234567890', '1\n']);
+      page.context.disconnectBluetooth();
+      assert.equal(fixture.device.gatt.connected, false);
+      assert.match(page.elements.get('ble-status').textContent, /Disconnected/);
+    });
+  }
+}
+
+test('FFE0-only advertising still allows probing and preferring a non-advertised NUS service', async () => {
+  for (const filename of ['mb-radio-settings.html', 'mb-io-settings.html', 'mb-display-settings.html']) {
+    const page = createPage(filename, 'm1', '', false);
+    const writes = [];
+    const nusRx = serialCharacteristic({ write: true }, writes);
+    const nusTx = serialCharacteristic({ notify: true }, []);
+    const hm = serialCharacteristic({ notify: true, write: true }, []);
+    const services = new Map([
+      [nusService, { async getCharacteristic(id) { return id === nusWrite ? nusRx : nusTx; } }],
+      [0xffe0, { async getCharacteristic() { return hm; } }],
+    ]);
+    const fixture = bluetoothFixture(page, services);
+    page.context.navigator.bluetooth.requestDevice = async options => {
+      assert.ok(options.filters.some(filter => filter.services.includes(0xffe0)), 'FFE0 advertisement must match');
+      assert.ok(options.optionalServices.includes(nusService), 'non-advertised NUS must be permitted');
+      return fixture.device;
+    };
+    await page.context.connectBluetooth();
+    assert.equal(fixture.requests[0], nusService);
+    assert.equal(nusTx.subscribed, true);
+    assert.equal(hm.subscribed, undefined);
+    assert.equal(writes.join(''), '$PSRFS,?*57\n');
+  }
+});
+
+test('an incomplete NUS profile falls back to HM-10', async () => {
+  const page = createPage('mb-radio-settings.html', 'm1', '', false);
+  const writes = [];
+  const hm = serialCharacteristic({ notify: true, write: true }, writes);
+  const fixture = bluetoothFixture(page, new Map([
+    [nusService, { async getCharacteristic(id) {
+      if (id === nusNotify) throw notFound();
+      return serialCharacteristic({ write: true }, []);
+    } }],
+    [0xffe0, { async getCharacteristic() { return hm; } }],
+  ]));
+  await page.context.connectBluetooth();
+  assert.deepEqual(fixture.requests.slice(0, 2), [nusService, 0xffe0]);
+  assert.equal(writes.join(''), '$PSRFS,?*57\n');
+});
+
+test('NUS sends edited settings and save through the write characteristic', async () => {
+  const page = createPage('mb-radio-settings.html', 'm1', '', false);
+  page.context.window.confirm = () => true;
+  const writes = [];
+  const write = serialCharacteristic({ write: true }, writes);
+  const notify = serialCharacteristic({ notify: true }, []);
+  bluetoothFixture(page, new Map([[nusService, { async getCharacteristic(id) {
+    return id === nusWrite ? write : notify;
+  } }]]));
+  await page.context.connectBluetooth();
+  notify.receive('units,1\r\nantighost,1\r\n');
+  page.context.finishRead();
+  const control = page.control('units');
+  control.value = '2';
+  page.context.markChanged({ target: control });
+  writes.length = 0;
+  const sending = page.context.sendSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  page.runTimeout(50);
+  await sending;
+  assert.deepEqual(writes, [`${page.context.sentence('PSRFS,0,units,2')}\n`, '$PSRFC,SAV*3C\n']);
+  assert.match(page.elements.get('send-status').textContent, /acceptance and save are not confirmed/);
+});
+
+async function connectedEditablePage(filename) {
+  const page = createPage(filename, 'm1', '?profile=m1', false);
+  page.context.window.confirm = () => true;
+  const writes = [];
+  const write = serialCharacteristic({ write: true }, writes);
+  const notify = serialCharacteristic({ notify: true }, []);
+  const fixture = bluetoothFixture(page, new Map([[nusService, { async getCharacteristic(id) {
+    return id === nusWrite ? write : notify;
+  } }]]));
+  await page.context.connectBluetooth();
+  const key = filename === 'mb-io-settings.html' ? 'gdl90' : 'units';
+  const masks = ['nmea_g', 'nmea_s', 'nmea_t', 'nmea_e', 'nmea_d', 'nmea2_g', 'nmea2_s', 'nmea2_t', 'nmea2_e', 'nmea2_d'];
+  notify.receive(`${key},${key === 'gdl90' ? '0' : '1'}\r\nantighost,1\r\n${masks.map(mask => `${mask},00\r\n`).join('')}`);
+  page.context.finishRead();
+  const control = page.control(key);
+  control.value = key === 'gdl90' ? '4' : '2';
+  page.context.markChanged({ target: control });
+  writes.length = 0;
+  return { page, fixture, write, notify, writes, control };
+}
+
+for (const filename of ['mb-radio-settings.html', 'mb-io-settings.html', 'mb-display-settings.html']) {
+  test(`${filename} explains USB restriction for file-backed read-only settings`, () => {
+    const page = createPage(filename);
+    page.context.receiveLine('Settings loaded from: settings.txt');
+    page.context.receiveChunk(page.context.sentence('PSRFS,ERR,READ_ONLY') + '\r\n');
+    assert.match(page.elements.get('send-status').textContent, /disconnect USB power and reopen/i);
+  });
+
+  test(`${filename} Android bridge acknowledges every transaction stage`, () => {
+    const page = createPage(filename);
+    page.context.window.confirm = () => true;
+    const key = filename === 'mb-io-settings.html' ? 'nmea_out' : 'units';
+    const current = key === 'nmea_out' ? '4' : '1';
+    const updated = key === 'nmea_out' ? '5' : '2';
+    page.context.receiveLine('config_transaction,1');
+    page.context.receiveLine(`${key},${current}`);
+    const control = page.control(key);
+    control.value = updated;
+    page.context.markChanged({ target: control });
+    page.context.window.startAppSettingsSend();
+    assert.equal(page.commands.at(-1), 'bridge:send-start');
+    page.setBridge('send:ready');
+    page.context.pollBridge();
+    assert.equal(page.commands.at(-1), page.context.sentence('PSRFS,0,txn_count,1'));
+    const ack = page.context.sentence('PSRFS,OK,STAGED') + '\r\n';
+    page.setBridge(`rx|${ack}`);
+    page.context.pollBridge();
+    assert.equal(page.commands.at(-1), page.context.sentence(`PSRFS,0,${key},${updated}`));
+    page.setBridge(`rx|${ack}${ack}`);
+    page.context.pollBridge();
+    assert.equal(page.commands.at(-1), '$PSRFC,SAV*3C');
+    page.setBridge('send:disconnected');
+    page.context.pollBridge();
+    assert.match(page.elements.get('status').textContent, /read settings to verify/i);
+    page.context.window.startAppSettingsSend();
+    assert.match(page.elements.get('status').textContent, /read settings again before sending/i);
+    assert.equal(page.commands.at(-1), 'bridge:send-stop');
+  });
+
+  test(`${filename} frames changes for a transactional device`, () => {
+    const page = createPage(filename);
+    const key = filename === 'mb-io-settings.html' ? 'nmea_out' : 'units';
+    page.context.receiveLine('config_transaction,1');
+    page.context.receiveLine(`${key},${key === 'nmea_out' ? '4' : '1'}`);
+    const control = page.control(key);
+    control.value = key === 'nmea_out' ? '5' : '2';
+    page.context.markChanged({ target: control });
+    const lines = page.elements.get('output').textContent.split('\n');
+    assert.equal(lines[0], page.context.sentence('PSRFS,0,txn_count,1'));
+    assert.equal(lines[1], page.context.sentence(`PSRFS,0,${key},${control.value}`));
+    assert.equal(lines[2], '$PSRFC,SAV*3C');
+  });
+
+  test(`${filename} refuses transactional changes to unread settings`, () => {
+    const page = createPage(filename);
+    const key = filename === 'mb-io-settings.html' ? 'gdl90' : 'units';
+    page.context.receiveLine('config_transaction,1');
+    const control = page.control(key);
+    control.value = '2';
+    page.context.markChanged({ target: control });
+    assert.equal(page.elements.get('output').textContent, '');
+    assert.match(page.elements.get('status').textContent, /not reported/);
+  });
+
+  test(`${filename} waits for staged acknowledgements before saving`, async () => {
+    const { page, writes, notify } = await connectedEditablePage(filename);
+    page.context.receiveLine('config_transaction,1');
+    page.context.updateOutput();
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(20);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.join(''), `${page.context.sentence('PSRFS,0,txn_count,1')}\n`);
+    const ack = page.context.sentence('PSRFS,OK,STAGED') + '\r\n';
+    notify.receive('$PSRFS,OK,STAGED*00\r\n');
+    notify.receive(ack.slice(0, 9));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes.join(''), `${page.context.sentence('PSRFS,0,txn_count,1')}\n`);
+    notify.receive(ack.slice(9));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    notify.receive(ack);
+    await sending;
+    const lines = writes.join('').trim().split('\n');
+    assert.equal(lines[0], page.context.sentence('PSRFS,0,txn_count,1'));
+    assert.match(lines[1], /^\$PSRFS,0,/);
+    assert.equal(lines[2], '$PSRFC,SAV*3C');
+    assert.match(page.elements.get('send-status').textContent, /not confirmed/);
+    await page.context.sendSettings();
+    assert.match(page.elements.get('send-status').textContent, /read settings again/i);
+  });
+
+  test(`${filename} stops an unacknowledged transaction and requires a fresh read`, async () => {
+    const { page, writes, fixture } = await connectedEditablePage(filename);
+    page.context.receiveLine('config_transaction,1');
+    page.context.updateOutput();
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(20);
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(5000);
+    await sending;
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    assert.match(page.elements.get('send-status').textContent, /did not acknowledge/i);
+    assert.equal(fixture.device.gatt.connected, false);
+    await page.context.pollSettings();
+    await page.context.sendSettings();
+    assert.match(page.elements.get('send-status').textContent, /read settings again/i);
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+  });
+
+  test(`${filename} aborts a rejected transactional write`, async () => {
+    const { page, writes, notify, fixture } = await connectedEditablePage(filename);
+    page.context.receiveLine('config_transaction,1');
+    page.context.updateOutput();
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(20);
+    await new Promise(resolve => setImmediate(resolve));
+    const error = page.context.sentence('PSRFS,ERR,BUSY') + '\r\n';
+    notify.receive(error.slice(0, 10));
+    notify.receive(error.slice(10));
+    await sending;
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    assert.match(page.elements.get('send-status').textContent, /BUSY.*not confirmed/);
+    assert.equal(fixture.device.gatt.connected, false);
+  });
+
+  test(`${filename} stops when Bluetooth disconnects while staging`, async () => {
+    const { page, writes, fixture } = await connectedEditablePage(filename);
+    page.context.receiveLine('config_transaction,1');
+    page.context.updateOutput();
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(20);
+    await new Promise(resolve => setImmediate(resolve));
+    fixture.device.gatt.disconnect();
+    await sending;
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    assert.match(page.elements.get('send-status').textContent, /disconnected.*save was not sent/i);
+  });
+
+  test(`${filename} handles a fragmented Android read-only reply`, async () => {
+    const page = createPage(filename);
+    await page.context.pollSettings();
+    const error = `${page.context.sentence('PSRFS,ERR,READ_ONLY')}\r\n`;
+    page.setBridge(`rx|${error.slice(0, 12)}`);
+    page.context.pollBridge();
+    page.setBridge(`rx|${error}`);
+    page.context.pollBridge();
+    const control = page.control(filename === 'mb-io-settings.html' ? 'gdl90' : 'units');
+    assert.equal(control.disabled, true);
+    assert.equal(page.elements.get('output').textContent, '');
+    assert.match(page.elements.get('send-status').textContent, /read-only.*not confirmed/i);
+  });
+
+  test(`${filename} discards incomplete Android replies before a new read`, async () => {
+    const page = createPage(filename);
+    await page.context.pollSettings();
+    page.setBridge('rx|$PSRFS,ERR,');
+    page.context.pollBridge();
+    await page.context.pollSettings();
+    page.setBridge(`rx|${page.context.sentence('PSRFS,ERR,READ_ONLY')}\r\n`);
+    page.context.pollBridge();
+    assert.equal(page.control(filename === 'mb-io-settings.html' ? 'gdl90' : 'units').disabled, true);
+  });
+
+  test(`${filename} stops writing and disables editing on a fragmented settings read-only reply`, async () => {
+    const { page, write, notify, writes, control } = await connectedEditablePage(filename);
+    write.writeValueWithResponse = async bytes => {
+      writes.push(Buffer.from(bytes).toString());
+      const error = `${page.context.sentence('PSRFS,ERR,READ_ONLY')}\r\n`;
+      notify.receive(error.slice(0, 9));
+      notify.receive(error.slice(9));
+    };
+    await page.context.sendSettings();
+    assert.equal(writes.length, 1);
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    assert.equal(control.disabled, true);
+    assert.equal(page.elements.get('send-settings-button').disabled, true);
+    assert.equal(page.elements.get('output').textContent, '');
+    assert.match(page.elements.get('send-status').textContent, /read-only.*not confirmed/i);
+    await page.context.pollSettings();
+    assert.equal(writes.at(-1), '$PSRFS,?*57\n');
+    assert.equal(control.disabled, true);
+    if (filename === 'mb-io-settings.html') {
+      notify.receive('nmea_g,00\r\n');
+      page.context.applyDeviceInfo('Handheld Edition', 'OO213');
+      assert.equal(page.control('nmea_g').disabled, true);
+      assert.equal(page.control('nmea_out').disabled, true);
+    }
+  });
+
+  test(`${filename} reports a save read-only reply received after transmission`, async () => {
+    const { page, notify, writes, control } = await connectedEditablePage(filename);
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(50);
+    await sending;
+    assert.equal(writes.at(-1), '$PSRFC,SAV*3C\n');
+    assert.match(page.elements.get('send-status').textContent, /not confirmed/);
+    notify.receive(`${page.context.sentence('PSRFC,ERR,READ_ONLY')}\r\n`);
+    assert.match(page.elements.get('send-status').textContent, /read-only.*not confirmed/i);
+    assert.equal(control.disabled, true);
+    await page.context.sendSettings();
+    assert.equal(writes.length, 2);
+  });
+
+  test(`${filename} stops a rejected transaction and reports its error`, async () => {
+    const { page, write, notify, writes } = await connectedEditablePage(filename);
+    write.writeValueWithResponse = async bytes => {
+      writes.push(Buffer.from(bytes).toString());
+      const error = `${page.context.sentence('PSRFS,ERR,BUSY')}\r\n`;
+      notify.receive(error.slice(0, 10));
+      notify.receive(error.slice(10));
+    };
+    await page.context.sendSettings();
+    assert.equal(writes.length, 1);
+    assert.doesNotMatch(writes.join(''), /\$PSRFC,SAV/);
+    assert.match(page.elements.get('send-status').textContent, /BUSY.*not confirmed/);
+  });
+
+  test(`${filename} reports a late storage error after sending`, async () => {
+    const { page, notify } = await connectedEditablePage(filename);
+    const sending = page.context.sendSettings();
+    await new Promise(resolve => setImmediate(resolve));
+    page.runTimeout(50);
+    await sending;
+    notify.receive(`${page.context.sentence('PSRFC,ERR,STORAGE')}\r\n`);
+    assert.match(page.elements.get('send-status').textContent, /STORAGE.*not confirmed/);
+  });
+}
+
+test('invalid or unrelated error sentences do not disable editing', async () => {
+  const { page, notify, control } = await connectedEditablePage('mb-radio-settings.html');
+  notify.receive('$PSRFS,ERR,READ_ONLY*00\r\n');
+  notify.receive('$PSRFC,ERR,READ_ONLY\r\n');
+  notify.receive(`${page.context.sentence('PSRFC,ERR,OTHER')}\r\n`);
+  assert.notEqual(control.disabled, true);
+  assert.notEqual(page.elements.get('output').textContent, '');
+});
+
+test('a read-only response during save does not get overwritten by transmission status', async () => {
+  const { page, write, notify, writes, control } = await connectedEditablePage('mb-radio-settings.html');
+  write.writeValueWithResponse = async bytes => {
+    const text = Buffer.from(bytes).toString();
+    writes.push(text);
+    if (text.startsWith('$PSRFC')) notify.receive(`${page.context.sentence('PSRFC,ERR,READ_ONLY')}\r\n`);
+  };
+  const sending = page.context.sendSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  page.runTimeout(50);
+  await sending;
+  assert.equal(control.disabled, true);
+  assert.match(page.elements.get('send-status').textContent, /read-only.*not confirmed/i);
+});
+
+test('a read-only response between BLE chunks prevents further writes', async () => {
+  const { page, notify, writes } = await connectedEditablePage('mb-radio-settings.html');
+  const name = page.control('fanet_name');
+  name.value = 'Long name over 20 bytes';
+  page.context.markChanged({ target: name });
+  const sending = page.context.sendSettings();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  notify.receive(`${page.context.sentence('PSRFS,ERR,READ_ONLY')}\r\n`);
+  page.runTimeout(20);
+  await sending;
+  assert.equal(writes.length, 1);
+  assert.match(page.elements.get('send-status').textContent, /read-only/i);
+});
+
+test('failed discovery or subscription disconnects and reports the error', async () => {
+  for (const failure of ['discovery', 'subscription']) {
+    const page = createPage('mb-display-settings.html', 'm1', '', false);
+    const characteristic = serialCharacteristic({ notify: true, write: true }, []);
+    if (failure === 'subscription') characteristic.startNotifications = async () => { throw new Error('subscription failed'); };
+    const services = failure === 'discovery' ? new Map() : new Map([[nusService, { async getCharacteristic() { return characteristic; } }]]);
+    const fixture = bluetoothFixture(page, services);
+    await page.context.connectBluetooth();
+    assert.equal(fixture.device.gatt.connected, false);
+    assert.match(page.elements.get('ble-status').textContent, failure === 'discovery' ? /No supported Bluetooth serial service/ : /subscription failed/);
+  }
+});

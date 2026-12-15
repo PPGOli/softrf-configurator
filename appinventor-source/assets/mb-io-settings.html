@@ -32,7 +32,7 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <button id="secondary-page-button" type="button" aria-pressed="false" onclick="showSettingsPage('secondary')">Secondary NMEA</button>
 </nav>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
-<p>Untouched fields are left unchanged. Sending selected settings saves them and reboots the device. Some options depend on firmware version and hardware.</p>
+<p>Untouched fields are left unchanged. Sending requests a save and reboot, but firmware may not support writing. Verify changes by reading them back. Some options depend on firmware version and hardware.</p>
 <p>Read the current settings before changing message types. Choose either PFLAA or FNNGB for traffic. In this firmware, enabling either external option also enables forwarding from other ports.</p>
 <p id="device-info-status" aria-live="polite">Device information not yet available. Select a profile on Info if it cannot be detected.</p>
 <button id="device-info-retry" type="button" onclick="requestDeviceInfo()">Retry device detection</button>
@@ -55,6 +55,7 @@ p{font-size:12px;line-height:1.5;color:#596875}
 <hr><hr>
 <h4><span id="output"></span></h4>
 <table hidden><tbody><tr><td></td></tr></tbody></table>
+<script src="mb-ble.js"></script>
 <script src="mb-settings.js"></script>
 </body>
 </html>

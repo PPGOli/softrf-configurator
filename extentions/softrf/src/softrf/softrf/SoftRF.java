@@ -48,6 +48,25 @@ public class SoftRF extends AndroidNonvisibleComponent {
       return tryParseFloat(value, 0);
   }
 
+  private static boolean validCoordinate(String value, String hemisphere, boolean latitude) {
+    if (!value.matches(latitude ? "\\d{4}(?:\\.\\d+)?" : "\\d{5}(?:\\.\\d+)?") ||
+        !(latitude ? hemisphere.matches("[NS]") : hemisphere.matches("[EW]"))) return false;
+    double raw = Double.parseDouble(value);
+    int degrees = (int) (raw / 100);
+    double minutes = raw - degrees * 100;
+    int limit = latitude ? 90 : 180;
+    return minutes < 60 && degrees <= limit && (degrees < limit || minutes == 0);
+  }
+
+  private static boolean validInt(String value) {
+    try {
+      Integer.parseInt(value);
+      return true;
+    } catch (NumberFormatException e) {
+      return false;
+    }
+  }
+
   @SimpleFunction(description = "Returns plane SVG of aplane rotated by direction angle.")
   public static String GetPlaneSVGIcon(int angle) {
       String svgPrefix = "<svg fill=\"#000000\" width=\"30px\" height=\"30px\" viewBox=\"0 0 22 32\" version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">\n" + //
@@ -90,7 +109,7 @@ public class SoftRF extends AndroidNonvisibleComponent {
   
   
   private HashMap<String, Integer> devConfig = new HashMap<String, Integer>();
-  private String nmeaBuffer;  
+  private String nmeaBuffer = "";
   
     /*
    * ******** Getters and Setters ********
@@ -499,16 +518,23 @@ public class SoftRF extends AndroidNonvisibleComponent {
   public void ConsumeNMEA(String nmea) {
     nmeaBuffer += nmea;
 
-    int dollarIdx = nmeaBuffer.indexOf('$');
-    if (dollarIdx != -1) {
+    while (!nmeaBuffer.isEmpty()) {
+      int dollarIdx = nmeaBuffer.indexOf('$');
+      if (dollarIdx < 0) {
+        nmeaBuffer = "";
+        return;
+      }
       nmeaBuffer = nmeaBuffer.substring(dollarIdx);
-    } else {
-      nmeaBuffer = "";
-      return;
-    }
-
-    int starIdx = nmeaBuffer.indexOf('*');
-    if(starIdx != -1 && nmeaBuffer.length() > starIdx + 2) {
+      int starIdx = nmeaBuffer.indexOf('*');
+      int nextDollar = nmeaBuffer.indexOf('$', 1);
+      if (nextDollar >= 0 && (starIdx < 0 || nextDollar <= starIdx + 2)) {
+        nmeaBuffer = nmeaBuffer.substring(nextDollar);
+        continue;
+      }
+      if (starIdx < 0 || nmeaBuffer.length() <= starIdx + 2) {
+        if (nmeaBuffer.length() > 1024) nmeaBuffer = "";
+        return;
+      }
       int ncsum;
       try {
           ncsum = Integer.parseInt(nmeaBuffer.substring(starIdx + 1, starIdx + 3), 16);
@@ -526,10 +552,13 @@ public class SoftRF extends AndroidNonvisibleComponent {
       nmeaBuffer = nmeaBuffer.substring(starIdx + 3);   
 
       if (csum != ncsum) {
-        return; // Invalid NMEA sentence
+        continue;
       }
-      
+      parseNMEASentence(nmeaSentence);
+    }
+  }
 
+  private void parseNMEASentence(String nmeaSentence) {
       if (nmeaSentence.startsWith("PSRFC")) {
         String[] parts = nmeaSentence.split(",");
         if (parts.length >= 20) {
@@ -617,8 +646,8 @@ public class SoftRF extends AndroidNonvisibleComponent {
         }
       }     
       else if (nmeaSentence.startsWith("GNGGA")) {
-        String[] parts = nmeaSentence.split(",");
-        if (parts.length >= 13) {
+        String[] parts = nmeaSentence.split(",", -1);
+        if (parts.length >= 11) {
             String utcTime = parts[1];
             // Convert latitude from ddmm.mmmmmmm to decimal degrees
             float rawLat = tryParseFloat(parts[2]);
@@ -647,16 +676,16 @@ public class SoftRF extends AndroidNonvisibleComponent {
             int numSatellites = tryParseInt(parts[7]);
             float hdop = tryParseFloat(parts[8]);
             float altitude = tryParseFloat(parts[9]);
-            float heightEllipsoid = tryParseFloat(parts[10]);
-            float diffTime = tryParseFloat(parts[11]);
-            String diffRefStation = parts[12];
+            float heightEllipsoid = parts.length > 11 ? tryParseFloat(parts[11]) : 0.0f;
+            float diffTime = parts.length > 13 ? tryParseFloat(parts[13]) : 0.0f;
+            String diffRefStation = parts.length > 14 ? parts[14] : "";
 
             GNGGA(utcTime, latitude, longitude, gnssStatus, numSatellites, hdop, altitude, heightEllipsoid, diffTime, diffRefStation);
         }
       } 
       else if (nmeaSentence.startsWith("GPGGA")) {
-        String[] parts = nmeaSentence.split(",");
-        if (parts.length >= 13) {
+        String[] parts = nmeaSentence.split(",", -1);
+        if (parts.length >= 11) {
             String utcTime = parts[1];
             // Convert latitude from ddmm.mmmmmmm to decimal degrees
             float rawLat = tryParseFloat(parts[2]);
@@ -685,18 +714,19 @@ public class SoftRF extends AndroidNonvisibleComponent {
             int numSatellites = tryParseInt(parts[7]);
             float hdop = tryParseFloat(parts[8]);
             float altitude = tryParseFloat(parts[9]);
-            float heightEllipsoid = tryParseFloat(parts[10]);
-            float diffTime = tryParseFloat(parts[11]);
-            String diffRefStation = parts[12];
+            float heightEllipsoid = parts.length > 11 ? tryParseFloat(parts[11]) : 0.0f;
+            float diffTime = parts.length > 13 ? tryParseFloat(parts[13]) : 0.0f;
+            String diffRefStation = parts.length > 14 ? parts[14] : "";
 
             GPGGA(utcTime, latitude, longitude, gnssStatus, numSatellites, hdop, altitude, heightEllipsoid, diffTime, diffRefStation);
         }
       }
       else if (nmeaSentence.startsWith("GNRMC")) {
-        String[] parts = nmeaSentence.split(",");
-        if (parts.length >= 13) {
+        String[] parts = nmeaSentence.split(",", -1);
+        if (parts.length >= 10) {
             String utcTime = parts[1];
-            String positionStatus = parts[2];
+            String positionStatus = validCoordinate(parts[3], parts[4], true) &&
+                validCoordinate(parts[5], parts[6], false) ? parts[2] : "V";
 
             // Convert latitude from ddmm.mmmmmmm to decimal degrees
             float rawLat = tryParseFloat(parts[3]);
@@ -725,18 +755,19 @@ public class SoftRF extends AndroidNonvisibleComponent {
             float groundSpeed = tryParseFloat(parts[7]);
             float groundHeading = tryParseFloat(parts[8]);
             String utcDate = parts[9];
-            float magneticDeclination = tryParseFloat(parts[10]);
-            String magneticDirection = parts[11];
-            String mode = parts[12];
+            float magneticDeclination = parts.length > 10 ? tryParseFloat(parts[10]) : 0.0f;
+            String magneticDirection = parts.length > 11 ? parts[11] : "";
+            String mode = parts.length > 12 ? parts[12] : "";
 
             GNRMC(utcTime, positionStatus, latitude, longitude, groundSpeed, groundHeading, utcDate, magneticDeclination, magneticDirection, mode);
         }
       }
       else if (nmeaSentence.startsWith("GPRMC")) {
-        String[] parts = nmeaSentence.split(",");
-        if (parts.length >= 13) {
+        String[] parts = nmeaSentence.split(",", -1);
+        if (parts.length >= 10) {
             String utcTime = parts[1];
-            String positionStatus = parts[2];
+            String positionStatus = validCoordinate(parts[3], parts[4], true) &&
+                validCoordinate(parts[5], parts[6], false) ? parts[2] : "V";
 
             // Convert latitude from ddmm.mmmmmmm to decimal degrees
             float rawLat = tryParseFloat(parts[3]);
@@ -765,14 +796,14 @@ public class SoftRF extends AndroidNonvisibleComponent {
             float groundSpeed = tryParseFloat(parts[7]);
             float groundHeading = tryParseFloat(parts[8]);
             String utcDate = parts[9];
-            float magneticDeclination = tryParseFloat(parts[10]);
-            String magneticDirection = parts[11];
+            float magneticDeclination = parts.length > 10 ? tryParseFloat(parts[10]) : 0.0f;
+            String magneticDirection = parts.length > 11 ? parts[11] : "";
 
             GPRMC(utcTime, positionStatus, latitude, longitude, groundSpeed, groundHeading, utcDate, magneticDeclination, magneticDirection);
         }
       }
       else if (nmeaSentence.startsWith("PFLAU")) {
-        String[] parts = nmeaSentence.split(",");
+        String[] parts = nmeaSentence.split(",", -1);
         if (parts.length >= 10) {
             int rx = tryParseInt(parts[1]);
             int tx = tryParseInt(parts[2]);
@@ -788,8 +819,9 @@ public class SoftRF extends AndroidNonvisibleComponent {
         }
       }
       else if (nmeaSentence.startsWith("PFLAA")) {
-        String[] parts = nmeaSentence.split(",");
-        if (parts.length >= 14) {
+        String[] parts = nmeaSentence.split(",", -1);
+        if (parts.length >= 12 && !parts[6].isEmpty() && validInt(parts[2]) &&
+            validInt(parts[3]) && validInt(parts[4])) {
             int alarmLevel = tryParseInt(parts[1]);
             int relativeNorth = tryParseInt(parts[2]);
             int relativeEast = tryParseInt(parts[3]);
@@ -829,8 +861,6 @@ public class SoftRF extends AndroidNonvisibleComponent {
             LK8EX1(pressure, altitude, vario, temperature, battery);
         }
       }
-    }
-
   }
   
 }
